@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/userdata"
+	mdnetlink "github.com/mdlayher/netlink"
+	"golang.org/x/sys/unix"
 
 	"vpn-protector/internal/rules"
 )
@@ -31,11 +33,46 @@ type Firewall struct {
 // New opens an nftables connection; pass nftables.WithNetNSFd for another
 // network namespace (integration tests).
 func New(opts ...nftables.ConnOption) (*Firewall, error) {
-	f := &Firewall{opts: append([]nftables.ConnOption{nftables.AsLasting()}, opts...), dyn: map[string]map[string][]byte{}}
+	base := []nftables.ConnOption{nftables.AsLasting(), nftables.WithSockOptions(bigBuffers)}
+	f := &Firewall{opts: append(base, opts...), dyn: map[string]map[string][]byte{}}
 	if err := f.reopen(); err != nil {
 		return nil, err
 	}
 	return f, nil
+}
+
+// Socket buffer limits for the nftables connection. A whole ruleset with
+// GeoIP-sized sets is one transaction and must fit into a single sendmsg;
+// the default send buffer (~200 KiB) fails with EMSGSIZE. Like nft(8), raise
+// the limits with the *FORCE options (needs CAP_NET_ADMIN, which the daemon
+// has anyway). These are upper bounds; memory is charged per message.
+const (
+	sendBufferBytes = 32 << 20
+	recvBufferBytes = 8 << 20
+)
+
+func bigBuffers(c *mdnetlink.Conn) error {
+	rc, err := c.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var serr error
+	err = rc.Control(func(fd uintptr) {
+		for _, o := range []struct{ force, plain, size int }{
+			{unix.SO_SNDBUFFORCE, unix.SO_SNDBUF, sendBufferBytes},
+			{unix.SO_RCVBUFFORCE, unix.SO_RCVBUF, recvBufferBytes},
+		} {
+			if unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, o.force, o.size) != nil {
+				// Without CAP_NET_ADMIN: best effort within net.core.[rw]mem_max.
+				serr = errors.Join(serr, unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, o.plain, o.size))
+			}
+		}
+	})
+	if err != nil {
+		return err
+	}
+	_ = serr // not fatal: small rulesets still fit
+	return nil
 }
 
 // reopen replaces the connection. Used after a failed batch preparation:
