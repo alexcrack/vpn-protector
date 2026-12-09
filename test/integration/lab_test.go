@@ -175,8 +175,14 @@ func newLab(t *testing.T) *lab {
 				must(t, peer.h.AddrAdd(lo, &netlink.Addr{IPNet: hostNet(a), Flags: unix.IFA_F_NODAD}))
 			}
 		}
-		l.echoServer(peer.ns, peer.tag)
 	}
+	ispAddrs, vpnAddrs := []netip.Addr{ispGw4, ispGw6}, []netip.Addr{vpnGw4, vpnGw6}
+	for _, tg := range allTargets {
+		ispAddrs = append(ispAddrs, tg.v4, tg.v6)
+		vpnAddrs = append(vpnAddrs, tg.v4, tg.v6)
+	}
+	l.echoServer(l.isp, "isp", ispAddrs)
+	l.echoServer(l.vpn, "vpn", vpnAddrs)
 
 	// Strict reverse-path filtering, as on many distributions: replies to
 	// direct traffic only pass because routing.Manager loosens the uplink.
@@ -234,11 +240,14 @@ func (l *lab) state(params vpnstate.Params) vpnstate.State {
 	return vpnstate.Analyze(s, params)
 }
 
-func (l *lab) echoServer(ns netns.NsHandle, tag string) {
-	for _, network := range []string{"udp4", "udp6"} {
+// echoServer answers on every given address. One socket per address: a
+// wildcard socket would reply from the interface address, and the client's
+// connected UDP socket would silently drop such replies.
+func (l *lab) echoServer(ns netns.NsHandle, tag string, addrs []netip.Addr) {
+	for _, a := range addrs {
 		var pc net.PacketConn
 		var err error
-		inNS(l.t, ns, func() { pc, err = net.ListenPacket(network, ":7") })
+		inNS(l.t, ns, func() { pc, err = net.ListenPacket("udp", netip.AddrPortFrom(a, 7).String()) })
 		must(l.t, err)
 		l.t.Cleanup(func() { pc.Close() })
 		go func() {
@@ -274,6 +283,9 @@ func parseResult(s string) result {
 	f := strings.Fields(strings.TrimSpace(s))
 	if len(f) >= 3 && f[0] == "ok" {
 		return result{Tag: f[1], Src: f[2]}
+	}
+	if len(f) > 0 && f[0] == "blocked" {
+		f = f[1:]
 	}
 	return result{Blocked: true, Err: strings.Join(f, " ")}
 }
