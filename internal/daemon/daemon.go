@@ -107,7 +107,10 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 	}
 	d.log.Info("firewall ruleset applied", "mode", cfg.Mode, "enabled", cfg.Enabled, "rules", len(cfg.Rules))
 
-	dns, err := startDNS(ctx, cfg, fw, d.log)
+	nm := netwatch.NewNMClient(d.log)
+	defer nm.Close()
+
+	dns, err := startDNS(ctx, cfg, fw, nm, d.log)
 	if err != nil {
 		return err
 	}
@@ -151,8 +154,6 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 		}
 	}()
 
-	nm := netwatch.NewNMClient(d.log)
-	defer nm.Close()
 	w := &netwatch.Watcher{Log: d.log, Collector: &netwatch.Collector{NM: nm}}
 	w.Run(ctx, d.onSnapshot)
 	return nil

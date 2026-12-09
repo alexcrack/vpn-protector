@@ -15,6 +15,9 @@ import (
 
 const (
 	DefaultPath = "/etc/vpn-protector/config.json"
+	// DNSLinkName is the dummy link carrying the DNS proxy's address for
+	// systemd-resolved (internal/resolved).
+	DNSLinkName = "vpnprot0"
 	// SchemaVersion is bumped on incompatible changes; Load migrates older files.
 	SchemaVersion = 1
 )
