@@ -311,7 +311,7 @@ cgroup.procs + /proc/sys writes, reading other users' `/proc/PID/exe`).
 3. ✅ **M2** Routing + nftables (marking, masquerade, guard) + integration tests.
 4. ✅ **M3** DNS proxy (DoH/DoT/plain) + resolved integration/guard.
 5. ✅ **M4** D-Bus API + `vpn-protectorctl`.
-6. 🧪 **M5** GeoIP.
+6. ✅ **M5** GeoIP.
 7. **M6** App watcher + cgroup placement (app direct / VPN-only).
 8. **M7** Qt6 tray app.
 9. **M8** .deb packaging, docs (README, troubleshooting, browser DoH note).
