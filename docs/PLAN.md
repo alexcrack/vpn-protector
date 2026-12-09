@@ -178,20 +178,39 @@ Changes: rtnetlink link/addr/route subscriptions (all tables) + NM signals, debo
 
 ## 6. DNS
 
-- Proxy on `127.0.0.1:5300` UDP+TCP (5353 is avahi/mDNS).
-- Upstreams: DoH (default `https://1.1.1.1/dns-query`, `https://1.0.0.1/dns-query`), DoT
-  (`tls://1.1.1.1:853`), or plain; IP-literal URLs only (no bootstrap recursion).
-- For a matched domain, all A/AAAA records in the answer (incl. CNAME chain targets) are
-  added to the right set **before** the reply is returned.
-- Setting `bypass_dns_route = physical|vpn`: whether lookups of `direct` domains are sent
-  with `SO_MARK=DIRECT` (correct CDN geolocation) or through the VPN (no ISP visibility).
-- AAAA answers for `direct` domains are dropped when the uplink has no IPv6.
-- systemd-resolved integration (dynamic, by the daemon):
-  - writes `/run/systemd/resolved.conf.d/50-vpn-protector.conf`
-    (`DNS=127.0.0.1:5300`, `Domains=~.`) and reloads resolved via systemd D-Bus;
-  - guard: removes competing `~.` routing domains from other links via `resolve1`
-    `SetLinkDomains`, re-applied on NM changes, originals restored on stop;
-  - **clean stop** removes the drop-in and reloads; **crash** leaves it → fail closed;
+- Proxy on `127.0.0.1:5300` UDP+TCP (5353 is avahi/mDNS). Replies are truncated to the
+  client's UDP size (TC bit → resolved retries over TCP); upstream UDP answers with TC are
+  re-asked over TCP.
+- Upstreams: DoH (default `https://1.1.1.1/dns-query`, `https://1.0.0.1/dns-query`, pooled
+  HTTP/2, RFC 8484 POST with ID 0), DoT (`tls://1.1.1.1:853`, one connection per query), or
+  plain; IP-literal hosts only (certificates are verified against the IP). Tried in order,
+  starting with the last one that answered; SERVFAIL/REFUSED count as failures.
+- The verdict comes from the query name, or — for unlisted names — from a CNAME target in
+  the answer (`www.example.com CNAME edge.googlevideo.com` → direct). All A/AAAA records are
+  learned into the right set **before** the reply is returned, so the application's first
+  packet is already classified. If learning a `vpn` answer fails, the proxy answers
+  SERVFAIL (fail closed); a failed `direct` learn only means the traffic stays in the VPN.
+- `dns.direct_route = physical|vpn`: lookups of `direct` domains go through a second
+  upstream pool whose sockets carry `SO_MARK=fwmark` (→ table 100 → physical uplink, correct
+  CDN geolocation), or through the VPN like everything else.
+- AAAA answers for `direct` domains are dropped when the uplink has no IPv6 (re-evaluated
+  on every network change).
+- Learned addresses (`internal/learn`): lifetime `max(ip_ttl, DNS TTL)` from the last lookup,
+  expired every minute. Each address remembers up to 16 names that produced it, so a rules
+  change **reclassifies** existing addresses immediately. An address shared by a `direct`
+  and a `vpn` name (CDN frontends) is treated as `vpn`. Moves between sets remove before
+  adding (never in both). Inherent limit of DNS-based routing: an unlisted name sharing an
+  IP with a `direct` name follows that IP.
+- systemd-resolved integration (`internal/resolved`, D-Bus only):
+  - writes `/run/systemd/resolved.conf.d/50-vpn-protector.conf` (`DNS=127.0.0.1:5300`,
+    `Domains=~.`), `ReloadUnit(systemd-resolved)`, then waits until resolve1 `DNSEx` lists the
+    proxy as a global server;
+  - guard: links carrying the route-only `~.` (on the dev machine: `outline0`, set by the
+    NM Outline plugin) tie with the global `~.` and resolved would query both. The guard
+    removes `~.` via `SetLinkDomains` on every network event and restores the original
+    domains on stop (unless someone changed them meanwhile);
+  - start order: proxy listening → resolved pointed at it; stop order: guard restore →
+    drop-in removed + reload → proxy stopped. **Crash** leaves the drop-in → fail closed;
     `Restart=always`, `RestartSec=1`. `/run` is cleared on reboot.
 
 ## 7. GeoIP
@@ -251,7 +270,7 @@ cgroup.procs + /proc/sys writes, reading other users' `/proc/PID/exe`).
 1. ✅ **M0** Repo skeleton, Makefile, config + rules (with tests).
 2. ✅ **M1** VPN/uplink detection + netwatch, `--dry-run` status on the real machine.
 3. ✅ **M2** Routing + nftables (marking, masquerade, guard) + integration tests.
-4. **M3** DNS proxy (DoH/DoT/plain) + resolved integration/guard.
+4. 🧪 **M3** DNS proxy (DoH/DoT/plain) + resolved integration/guard.
 5. **M4** D-Bus API + `vpn-protectorctl`.
 6. **M5** GeoIP.
 7. **M6** App watcher + cgroup placement (app direct / VPN-only).

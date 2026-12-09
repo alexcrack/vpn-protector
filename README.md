@@ -6,9 +6,9 @@ Tailscale exit nodes). It never handles VPN keys or configs. It only decides, in
 kernel, which traffic leaves through the VPN and which leaves through the physical
 gateway.
 
-> **Status: pre-alpha (milestone M2).** The daemon detects VPN and uplink state and
-> enforces CIDR rules and modes in the kernel (nftables + policy routing). Domain
-> rules need the DNS proxy (M3), and app/country rules arrive in M5–M6.
+> **Status: pre-alpha (milestone M3).** The daemon detects VPN and uplink state, runs
+> the DNS proxy, and enforces domain and CIDR rules and modes in the kernel (nftables +
+> policy routing). App and country rules arrive in M5–M6; there is no UI or CLI yet.
 > See [docs/PLAN.md](docs/PLAN.md).
 
 ## Features (planned)
@@ -77,22 +77,36 @@ make test-integration RUN=TestAppRules
 
 ### Running the daemon (manual test)
 
-At this stage only CIDR rules have an effect. Example: send Cloudflare's 1.1.1.1
-directly and compare the public IP it reports.
+The daemon takes over system DNS while it runs: it points systemd-resolved at its
+proxy. Ctrl-C restores everything. Example: send `ipinfo.io` directly and compare it
+with a VPN-routed IP echo service.
 
 ```sh
 ./bin/vpn-protectord --print-default-config > /tmp/vp.json
-# edit /tmp/vp.json: add {"type":"cidr","value":"1.1.1.1","action":"direct","enabled":true}
-curl -s https://1.0.0.1/cdn-cgi/trace | grep ip=   # via VPN: the VPN exit IP
-sudo ./bin/vpn-protectord --config /tmp/vp.json    # Ctrl-C removes everything again
-curl -s https://1.1.1.1/cdn-cgi/trace | grep ip=   # (other terminal) your ISP IP
-sudo nft list table inet vpn_protector             # inspect the live ruleset
+# add to "rules": {"type":"domain","value":"ipinfo.io","action":"direct","enabled":true}
+sudo ./bin/vpn-protectord --config /tmp/vp.json --log-level debug
 ```
 
-`SIGHUP` reloads the config. If the daemon was killed with `SIGKILL`, it cleans up the
-leftovers on its next start. You can also remove them by hand:
+In another terminal:
 
 ```sh
+resolvectl status | head -5              # Global: 127.0.0.1:5300, Domains ~.
+curl -s https://ipinfo.io/ip; echo       # your ISP address (direct)
+curl -s https://api.ipify.org; echo      # the VPN exit address
+sudo nft list set inet vpn_protector dst_direct4   # learned addresses
+sudo nft list table inet vpn_protector             # whole ruleset
+```
+
+Browsers with built-in "Secure DNS" (DoH) bypass the system resolver. Turn it off,
+otherwise domain rules don't apply to them.
+
+`SIGHUP` reloads the config, and already learned addresses are reclassified
+immediately. If the daemon was killed with `SIGKILL`, it cleans up the leftovers on
+its next start. Until then DNS stays pointed at the dead proxy: this is fail-closed by
+design, and under systemd the daemon restarts within a second. Manual cleanup:
+
+```sh
+sudo rm /run/systemd/resolved.conf.d/50-vpn-protector.conf && sudo systemctl reload systemd-resolved
 sudo nft delete table inet vpn_protector
 sudo ip rule flush protocol 186; sudo ip -6 rule flush protocol 186
 sudo ip route flush table 100;   sudo ip -6 route flush table 100
@@ -146,6 +160,9 @@ internal/vpnstate      VPN / uplink / egress detection from a snapshot (pure log
 internal/netwatch      snapshot collection (rtnetlink, NetworkManager D-Bus), change watcher
 internal/firewall      nftables table: classification, guard, masquerade (+ interpreter test)
 internal/routing       policy rules, table 100, rp_filter
+internal/dnsproxy      DNS proxy, DoH/DoT/plain upstream pools
+internal/learn         DNS-learned addresses: lifetime, reclassification
+internal/resolved      systemd-resolved drop-in, reload, "~." guard
 internal/daemon        wiring: apply, watch, reload (SIGHUP), cleanup
 test/integration       root-only tests in network namespaces
 internal/buildinfo     version stamping
