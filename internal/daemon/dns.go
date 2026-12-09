@@ -243,8 +243,12 @@ func (s *dnsStack) closePools(ps ...*dnsproxy.Pool) {
 func (s *dnsStack) status(c *config.Config) api.DNSStatus {
 	st := s.proxy.Stats()
 	d, v := s.learner.Counts()
+	server, link := "", ""
+	if s.res.Ifindex() != 0 {
+		server, link = s.res.Server().String(), config.DNSLinkName
+	}
 	return api.DNSStatus{
-		Listen: s.listen, Resolved: s.resolvedOK, Guard: c.DNS.Guard,
+		Listen: s.listen, Server: server, Link: link, Resolved: s.resolvedOK, Guard: c.DNS.Guard,
 		Upstreams: append([]string{}, c.DNS.Upstreams...),
 		Queries:   st.Queries, Failures: st.Failures, LastQuery: st.LastQuery,
 		LearnedDirect: d, LearnedVPN: v,

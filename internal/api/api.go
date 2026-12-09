@@ -54,6 +54,10 @@ type Status struct {
 
 type DNSStatus struct {
 	Listen string `json:"listen"`
+	// Server is what systemd-resolved queries (the proxy on the dummy
+	// link Link); empty if the link could not be created.
+	Server string `json:"server"`
+	Link   string `json:"link"`
 	// Resolved: systemd-resolved forwards to the proxy.
 	Resolved      bool      `json:"resolved"`
 	Guard         bool      `json:"guard"`
