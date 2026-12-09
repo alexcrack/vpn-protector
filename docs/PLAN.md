@@ -139,6 +139,14 @@ A link counts as "VPN up" if it matches VPN patterns (`outline*`, `tun*`, `tap*`
 `ppp*`, `tailscale*`, …), is up, **and** carries a default-ish route (`/0` or `/1`) in any
 table. Tailscale therefore only counts when an exit node is active (default in table 52).
 NM active connections of type `vpn`/`wireguard` enrich status with connection names.
+Links NM attributes to `wireguard` connections count as VPNs even when their names don't match
+a pattern. For plugin VPNs (`vpn` type) NM reports the *parent* device, so they only enrich
+status. (Outline on the dev machine is such a plugin connection, so its connect/disconnect
+events arrive via NM.)
+"Egress" = `ip route get 1.1.1.1` / `2606:4700:4700::1111` without a mark, i.e. where
+ordinary traffic leaves right now; warnings flag egress through unknown interfaces.
+Changes: rtnetlink link/addr/route subscriptions (all tables) + NM signals, debounced
+(250 ms quiet, 1 s max) plus a 30 s resync; resubscribes after netlink errors.
 
 ### 5.4 Per-app placement (cgroup v2)
 - Detect process starts via proc connector (`PROC_EVENT_EXEC`), plus a periodic `/proc`
@@ -223,8 +231,8 @@ cgroup.procs + /proc/sys writes, reading other users' `/proc/PID/exe`).
   uplink/VPN state and the nft ruleset it would install.
 
 ## 12. Milestones
-1. **M0** Repo skeleton, Makefile, config + rules (with tests).
-2. **M1** VPN/uplink detection + netwatch, `--dry-run` status on the real machine.
+1. ✅ **M0** Repo skeleton, Makefile, config + rules (with tests).
+2. ✅ **M1** VPN/uplink detection + netwatch, `--dry-run` status on the real machine.
 3. **M2** Routing + nftables (marking, masquerade, guard) + integration tests.
 4. **M3** DNS proxy (DoH/DoT/plain) + resolved integration/guard.
 5. **M4** D-Bus API + `vpn-protectorctl`.
