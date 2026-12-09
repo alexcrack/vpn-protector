@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,7 +66,12 @@ type Manager struct {
 	mu    sync.Mutex
 	conn  *dbus.Conn
 	saved map[int32][]Domain // ifindex -> original domains we replaced
-	set   map[int32][]Domain // ifindex -> domains we set (to detect foreign changes)
+	// global domains before Install; resolved keeps the drop-in's
+	// Domains=~. across a reload after the file is gone, so Uninstall
+	// restores this list explicitly.
+	global    []Domain
+	installed bool
+	set       map[int32][]Domain // ifindex -> domains we set (to detect foreign changes)
 }
 
 func New(listen netip.AddrPort, log *slog.Logger) *Manager {
@@ -89,9 +95,19 @@ func (m *Manager) bus() (*dbus.Conn, error) {
 func (m *Manager) Install(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	global, err := m.globalDomains(ctx)
+	if err != nil {
+		return fmt.Errorf("reading resolved's global domains: %w", err)
+	}
+	if _, err := os.Stat(filepath.Join(m.dir, DropInName)); err == nil {
+		// Left over by a crashed daemon: its "~." is not the user's.
+		global = WithoutOurDomain(global)
+	}
+	m.global = global
 	if err := writeAtomic(filepath.Join(m.dir, DropInName), []byte(DropIn(m.listen))); err != nil {
 		return fmt.Errorf("resolved drop-in: %w", err)
 	}
+	m.installed = true
 	if err := m.reload(ctx); err != nil {
 		return err
 	}
@@ -112,15 +128,75 @@ func (m *Manager) Install(ctx context.Context) error {
 	}
 }
 
-// Uninstall removes the drop-in and reloads resolved.
+// Uninstall points resolved back at its own configuration. resolved does not
+// drop global domains on reload, so the drop-in is first rewritten to reset
+// them to the pre-install list, reloaded, and only then removed.
 func (m *Manager) Uninstall(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	err := os.Remove(filepath.Join(m.dir, DropInName))
+	path := filepath.Join(m.dir, DropInName)
+	if !m.installed {
+		return nil
+	}
+	if err := writeAtomic(path, []byte(ResetDropIn(m.global))); err != nil {
+		return fmt.Errorf("resolved drop-in: %w", err)
+	}
+	rerr := m.reload(ctx)
+	err := os.Remove(path)
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil
 	}
-	return errors.Join(err, m.reload(ctx))
+	if rerr == nil && err == nil {
+		m.installed = false
+	}
+	return errors.Join(rerr, err)
+}
+
+// ResetDropIn clears the global domain list and re-adds the original one.
+func ResetDropIn(orig []Domain) string {
+	s := "# vpn-protectord: restoring global domains\n[Resolve]\nDomains=\n"
+	if len(orig) > 0 {
+		s += "Domains=" + strings.Join(fmtDomains(orig), " ") + "\n"
+	}
+	return s
+}
+
+// WithoutOurDomain removes one route-only root domain (the one our drop-in
+// adds).
+func WithoutOurDomain(ds []Domain) []Domain {
+	for i, d := range ds {
+		if d.RouteOnly && d.Name == "." {
+			return append(slices.Clone(ds[:i]), ds[i+1:]...)
+		}
+	}
+	return ds
+}
+
+func (m *Manager) globalDomains(ctx context.Context) ([]Domain, error) {
+	c, err := m.bus()
+	if err != nil {
+		return nil, err
+	}
+	v, err := c.Object(resolveBus, resolvePath).GetProperty(resolveManager + ".Domains")
+	if err != nil {
+		return nil, err
+	}
+	// a(isb): ifindex, name, route-only
+	var all []struct {
+		Ifindex   int32
+		Name      string
+		RouteOnly bool
+	}
+	if err := dbus.Store([]any{v.Value()}, &all); err != nil {
+		return nil, err
+	}
+	out := []Domain{}
+	for _, d := range all {
+		if d.Ifindex == 0 {
+			out = append(out, Domain{d.Name, d.RouteOnly})
+		}
+	}
+	return out, nil
 }
 
 func (m *Manager) reload(ctx context.Context) error {
