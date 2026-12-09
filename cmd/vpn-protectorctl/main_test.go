@@ -12,6 +12,7 @@ import (
 	"vpn-protector/internal/api"
 	"vpn-protector/internal/config"
 	"vpn-protector/internal/events"
+	"vpn-protector/internal/geoip"
 	"vpn-protector/internal/vpnstate"
 )
 
@@ -23,6 +24,9 @@ type fake struct {
 	evs   []events.Event
 	notes chan api.Notification
 	err   error
+	geo   api.GeoIPStatus
+	// onRefresh simulates the daemon finishing a download.
+	onRefresh func()
 }
 
 func (f *fake) Status(context.Context) (api.Status, error) {
@@ -31,6 +35,7 @@ func (f *fake) Status(context.Context) (api.Status, error) {
 		Network: &vpnstate.State{VPNActive: true, VPNs: []vpnstate.VPN{{Name: "outline0", Active: true}},
 			Uplink4: &vpnstate.Uplink{Name: "wlp0s20f3", Gateway: netip.MustParseAddr("192.168.10.1"), Metric: 600}, Warnings: []string{}},
 		DNS:      api.DNSStatus{Listen: "127.0.0.1:5300", Server: "192.0.0.8:5300", Link: "vpnprot0", Resolved: true, Guard: true, Upstreams: []string{"https://1.1.1.1/dns-query"}, Queries: 12, LastQuery: t0.Add(-5 * time.Second), LearnedDirect: 4},
+		GeoIP:    f.geo,
 		Problems: []string{"something odd"},
 	}, f.err
 }
@@ -56,6 +61,13 @@ func (f *fake) RemoveRule(_ context.Context, t config.RuleType, v string) error 
 	return f.err
 }
 func (f *fake) Events(context.Context, uint64) ([]events.Event, error) { return f.evs, f.err }
+func (f *fake) RefreshGeoIP(context.Context) error {
+	f.calls = append(f.calls, "RefreshGeoIP")
+	if f.onRefresh != nil {
+		f.onRefresh()
+	}
+	return f.err
+}
 func (f *fake) Watch(context.Context) (<-chan api.Notification, error) {
 	return f.notes, f.err
 }
@@ -168,3 +180,40 @@ func TestLogFollow(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestGeoIP(t *testing.T) {
+	f := &fake{cfg: config.Default(), notes: make(chan api.Notification, 4)}
+	f.geo = api.GeoIPStatus{
+		Updated: t0.Add(-50 * time.Hour), LastAttempt: t0.Add(-50 * time.Hour), NextRefresh: t0.Add(118 * time.Hour),
+		Sources: []geoip.SourceInfo{
+			{URL: "https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-extended-latest", Fetched: t0.Add(-50 * time.Hour), Records: 127993},
+			{URL: "https://ftp.arin.net/x/delegated-arin-extended-latest", Fetched: t0.Add(-50 * time.Hour), Records: 89032, Error: "HTTP 503"},
+		},
+		Countries: []api.CountryStatus{{Code: "BY", Action: "direct", V4: 107, V6: 32}, {Code: "XX", Action: "vpn", Missing: true}},
+	}
+	_, out, _ := runCtl(t, f, "", "geoip")
+	for _, want := range []string{"(2d old)", "BY  direct  107 IPv4 / 32 IPv6 prefixes", "XX  vpn     NO DATA", "delegated-ripencc-extended-latest", "127993 records", "FAILED: HTTP 503"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("geoip lacks %q:\n%s", want, out)
+		}
+	}
+	if _, out, _ = runCtl(t, f, "", "status"); !strings.Contains(out, "countries in rules: BY, XX") {
+		t.Errorf("status lacks GeoIP line:\n%s", out)
+	}
+
+	// refresh: the daemon reports refreshing, then a newer attempt.
+	f.onRefresh = func() {
+		g := f.geo
+		g.Refreshing = true
+		f.notes <- api.Notification{Status: &api.Status{GeoIP: g}}
+		g.Refreshing, g.LastAttempt, g.Updated = false, t0, t0
+		g.Sources = []geoip.SourceInfo{g.Sources[0]}
+		g.Sources[0].Fetched = t0
+		f.notes <- api.Notification{Event: &events.Event{Message: "unrelated"}}
+		f.notes <- api.Notification{Status: &api.Status{GeoIP: g}}
+	}
+	code, out, errOut := runCtl(t, f, "", "geoip", "refresh")
+	if code != 0 || !strings.Contains(errOut, "downloading") || !strings.Contains(out, "0s old") || f.calls[len(f.calls)-1] != "RefreshGeoIP" {
+		t.Fatalf("refresh: code=%d out=%s err=%s", code, out, errOut)
+	}
+}

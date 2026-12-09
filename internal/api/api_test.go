@@ -140,6 +140,13 @@ func (f *fakeBackend) changeLog() []string {
 
 func (f *fakeBackend) Events(since uint64) []events.Event { return f.log.Since(since) }
 
+func (f *fakeBackend) RefreshGeoIP() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.changes = append(f.changes, "geoip refresh")
+	return nil
+}
+
 func TestClaimDeniedForNonRoot(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root")
@@ -217,19 +224,23 @@ func TestAPI(t *testing.T) {
 			t.Errorf("%s: want ErrInvalid, got %v", name, err)
 		}
 	}
-	if len(be.changeLog()) != 4 {
+	if len(be.changeLog()) != 4 { // RefreshGeoIP below adds one more
 		t.Fatal("invalid requests must not change the config")
 	}
 	var lp string
 	if err := cl.call(ctx, "ListProcesses", &lp); err == nil || !strings.Contains(err.Error(), "M6") {
 		t.Errorf("ListProcesses: %v", err)
 	}
+	must(t, cl.RefreshGeoIP(ctx))
+	if ch := be.changeLog(); ch[len(ch)-1] != "geoip refresh" {
+		t.Errorf("RefreshGeoIP not forwarded: %q", ch)
+	}
 
 	// SetConfig round trip.
 	c.Rules = c.Rules[:1]
 	b, _ := c.Marshal()
 	must(t, cl.SetConfig(ctx, b))
-	if got, _ := cl.Config(ctx); len(got.Rules) != 1 {
+	if got, _ := cl.Config(ctx); len(got.Rules) != 1 || len(be.changeLog()) != 6 {
 		t.Fatalf("SetConfig: %d rules", len(got.Rules))
 	}
 

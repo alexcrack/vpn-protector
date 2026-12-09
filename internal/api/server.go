@@ -23,6 +23,9 @@ type Backend interface {
 	// persists it. who and what describe the change for the event log.
 	Update(who, what string, fn func(*config.Config) error) error
 	Events(since uint64) []events.Event
+	// RefreshGeoIP starts a GeoIP download in the background; progress and
+	// results are reported through events and StatusChanged.
+	RefreshGeoIP() error
 }
 
 // Server exports the API object on a bus connection.
@@ -216,8 +219,9 @@ func (m methods) GetEvents(since uint64) (string, *dbus.Error) {
 	return mustJSON(m.s.b.Events(since)), nil
 }
 
-func (m methods) RefreshGeoIP() *dbus.Error {
-	return toDBusError(fmt.Errorf("RefreshGeoIP: %w (country rules arrive in M5)", ErrNotImplemented))
+func (m methods) RefreshGeoIP(sender dbus.Sender) *dbus.Error {
+	m.s.log.Info("GeoIP refresh requested", "by", m.who(sender))
+	return toDBusError(m.s.b.RefreshGeoIP())
 }
 
 func in(name, typ string) introspect.Arg {

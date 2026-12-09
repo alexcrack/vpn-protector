@@ -36,6 +36,8 @@ commands:
   config                             print the configuration (JSON)
   config set <file|->                replace the configuration (validated)
   log [-f] [-n N] [--json]           recent events; -f follows live
+  geoip [--json]                     GeoIP data: age, sources, countries in rules
+  geoip refresh                      download GeoIP data now and wait for the result
   version                            print version
 
 Changes are saved to the daemon's config file and applied immediately.
@@ -51,6 +53,7 @@ type daemonAPI interface {
 	AddRule(context.Context, config.Rule) error
 	RemoveRule(context.Context, config.RuleType, string) error
 	Events(context.Context, uint64) ([]events.Event, error)
+	RefreshGeoIP(context.Context) error
 	Watch(context.Context) (<-chan api.Notification, error)
 }
 
@@ -106,9 +109,16 @@ func run(ctx context.Context, args []string, e env) int {
 	}
 	defer closeFn()
 	callCtx := ctx
-	if cmd != "log" { // log -f runs until interrupted
+	timeout := 30 * time.Second
+	switch cmd {
+	case "log":
+		timeout = 0 // log -f runs until interrupted
+	case "geoip":
+		timeout = 20 * time.Minute // refresh waits for the downloads
+	}
+	if timeout > 0 {
 		var cancel context.CancelFunc
-		callCtx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		callCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 	err = f(callCtx, c, rest, e)
@@ -141,6 +151,7 @@ var commands = map[string]command{
 	},
 	"config": cmdConfig,
 	"log":    cmdLog,
+	"geoip":  cmdGeoIP,
 }
 
 // parse accepts flags anywhere between positional arguments.
@@ -218,6 +229,13 @@ func formatStatus(w io.Writer, st api.Status, now time.Time) {
 	}
 	p("", "%d queries, %d failures, last %s; learned %d direct / %d VPN addresses",
 		d.Queries, d.Failures, last, d.LearnedDirect, d.LearnedVPN)
+	if g := st.GeoIP; len(g.Countries) > 0 {
+		var codes []string
+		for _, c := range g.Countries {
+			codes = append(codes, c.Code)
+		}
+		p("GeoIP:", "%s; countries in rules: %s", geoAge(g, now), strings.Join(codes, ", "))
+	}
 	tw.Flush()
 	fmt.Fprintln(w)
 	if st.Network != nil {
@@ -452,4 +470,151 @@ func formatEvent(ev events.Event) string {
 		fmt.Fprintf(&b, " %s=%s", k, s)
 	}
 	return b.String()
+}
+
+func geoAge(g api.GeoIPStatus, now time.Time) string {
+	switch {
+	case g.Refreshing:
+		return "downloading…"
+	case g.Updated.IsZero():
+		return "no data yet"
+	}
+	return fmt.Sprintf("data from %s (%s old)", g.Updated.Local().Format("2006-01-02 15:04"), age(now.Sub(g.Updated)))
+}
+
+func age(d time.Duration) string {
+	switch {
+	case d >= 48*time.Hour:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	case d >= time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return d.Round(time.Minute).String()
+}
+
+func cmdGeoIP(ctx context.Context, c daemonAPI, args []string, e env) error {
+	fs := flag.NewFlagSet("geoip", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(pos) == 0:
+		st, err := c.Status(ctx)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(e.stdout, st.GeoIP)
+		}
+		formatGeoIP(e.stdout, st.GeoIP, e.now())
+		return nil
+	case len(pos) == 1 && pos[0] == "refresh":
+		return geoRefresh(ctx, c, e)
+	}
+	return errUsage
+}
+
+func formatGeoIP(w io.Writer, g api.GeoIPStatus, now time.Time) {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(tw, "Data:\t%s\n", geoAge(g, now))
+	if !g.LastAttempt.IsZero() {
+		fmt.Fprintf(tw, "Last attempt:\t%s\n", g.LastAttempt.Local().Format("2006-01-02 15:04"))
+	}
+	next := "not scheduled (no country rules)"
+	if !g.NextRefresh.IsZero() {
+		next = g.NextRefresh.Local().Format("2006-01-02 15:04")
+		if !g.NextRefresh.After(now) {
+			next = "due now"
+		}
+	}
+	fmt.Fprintf(tw, "Next refresh:\t%s\n", next)
+	tw.Flush()
+
+	fmt.Fprintln(w, "\nCountries in rules:")
+	if len(g.Countries) == 0 {
+		fmt.Fprintln(w, "  none")
+	}
+	tw = tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, c := range g.Countries {
+		if c.Missing {
+			fmt.Fprintf(tw, "  %s\t%s\tNO DATA (rule inactive)\n", c.Code, c.Action)
+		} else {
+			fmt.Fprintf(tw, "  %s\t%s\t%d IPv4 / %d IPv6 prefixes\n", c.Code, c.Action, c.V4, c.V6)
+		}
+	}
+	tw.Flush()
+
+	fmt.Fprintln(w, "\nSources:")
+	tw = tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	for _, s := range g.Sources {
+		name := s.URL
+		if i := strings.LastIndex(name, "/"); i >= 0 {
+			name = name[i+1:]
+		}
+		state := "no data"
+		if !s.Fetched.IsZero() {
+			state = fmt.Sprintf("%s, %d records", s.Fetched.Local().Format("2006-01-02 15:04"), s.Records)
+		}
+		if s.Error != "" {
+			state += "; last download FAILED: " + s.Error
+		}
+		fmt.Fprintf(tw, "  %s\t%s\n", name, state)
+	}
+	tw.Flush()
+}
+
+// geoRefresh starts a download and waits until the daemon reports a newer
+// attempt (status signals, with polling as a fallback).
+func geoRefresh(ctx context.Context, c daemonAPI, e env) error {
+	before, err := c.Status(ctx)
+	if err != nil {
+		return err
+	}
+	notes, err := c.Watch(ctx)
+	if err != nil {
+		return err
+	}
+	if err := c.RefreshGeoIP(ctx); err != nil {
+		return err
+	}
+	fmt.Fprintln(e.stderr, "downloading GeoIP data (about 45 MB)…")
+	done := func(g api.GeoIPStatus) bool {
+		return !g.Refreshing && g.LastAttempt.After(before.GeoIP.LastAttempt)
+	}
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		var st api.Status
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case n, ok := <-notes:
+			if !ok {
+				return ctx.Err()
+			}
+			if n.OwnerChanged && !n.Running {
+				return errors.New("vpn-protectord stopped during the refresh")
+			}
+			if n.Status == nil {
+				continue
+			}
+			st = *n.Status
+		case <-tick.C:
+			if st, err = c.Status(ctx); err != nil {
+				return err
+			}
+		}
+		if !done(st.GeoIP) {
+			continue
+		}
+		formatGeoIP(e.stdout, st.GeoIP, e.now())
+		for _, s := range st.GeoIP.Sources {
+			if s.Error != "" {
+				return errors.New("some sources failed; cached data is used for them")
+			}
+		}
+		return nil
+	}
 }
