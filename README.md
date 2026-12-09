@@ -1,0 +1,110 @@
+# vpn-protector
+
+Split tunneling and per-app kill switch for Linux desktops, designed to work
+**alongside** native VPN clients (Outline, WireGuard, OpenVPN / NetworkManager VPNs,
+Tailscale exit nodes). It never handles VPN keys or configs. It only decides, in the
+kernel, which traffic leaves through the VPN and which leaves through the physical
+gateway.
+
+> **Status: pre-alpha (milestone M0).** Only the configuration model and the rule
+> engine exist so far. Nothing touches the network yet. See [docs/PLAN.md](docs/PLAN.md).
+
+## Features (planned)
+
+- **Two modes:**
+  - **vpn-default:** everything goes through the VPN, and listed traffic goes direct.
+  - **direct-default:** everything goes direct, and listed traffic goes through the VPN.
+- **Rules by domain, IP/CIDR, country or app.**
+  - Domains match by suffix: `ru` covers every `*.ru` host.
+  - Countries come from official RIR registry data, refreshed weekly.
+  - Apps are detected automatically and placed in their own cgroup.
+- **VPN-only apps (kill switch):** a protected app can only send traffic through a VPN
+  interface, optionally plus the LAN. If the VPN is down, its traffic is dropped.
+- **VPN-only destinations:** these are never sent outside the VPN.
+- **Live VPN status:** state comes from NetworkManager (D-Bus) and rtnetlink.
+- **KDE tray app (Qt6):** status, rules, app picker, settings, live log and
+  notifications.
+- **CLI:** `vpn-protectorctl`.
+- **No runtime shell-outs:** the daemon uses nftables and routing over Netlink, and
+  systemd-resolved and NetworkManager over D-Bus.
+- **Encrypted upstream DNS:** DoH or DoT, with plain DNS as an option.
+
+## Components
+
+| Binary | Language | Runs as |
+|---|---|---|
+| `vpn-protectord` | Go | root with limited capabilities (systemd service) |
+| `vpn-protectorctl` | Go | user |
+| `vpn-protector-tray` | C++ / Qt6 | user (KDE autostart) |
+
+They talk over the system D-Bus as `org.local.VpnProtector`.
+
+## Building
+
+Requirements: Go ≥ 1.26 (the tray app will also need Qt6 and CMake).
+
+```sh
+make            # gofmt check, go vet, unit tests, build into ./bin
+make test-race  # unit tests with the race detector
+```
+
+Useful daemon flags available now:
+
+```sh
+./bin/vpn-protectord --print-default-config > config.json
+./bin/vpn-protectord --config config.json --check-config
+```
+
+Root-only integration tests (from M2) run in isolated network namespaces:
+
+```sh
+sudo make test-integration
+```
+
+## Configuration
+
+The config lives in `/etc/vpn-protector/config.json`, written atomically by the
+daemon. Example rules:
+
+```json
+{
+  "mode": "vpn-default",
+  "rules": [
+    { "type": "domain",  "value": "youtube.com",      "action": "direct", "enabled": true },
+    { "type": "domain",  "value": "vk.ru",            "action": "vpn",    "enabled": true },
+    { "type": "country", "value": "BY",               "action": "direct", "enabled": true },
+    { "type": "cidr",    "value": "203.0.113.0/24",   "action": "direct", "enabled": true },
+    { "type": "app",     "value": "telegram-desktop", "action": "vpn",    "enabled": true }
+  ]
+}
+```
+
+Precedence, highest first:
+
+1. never-touch destinations (LAN, loopback, CGNAT, …)
+2. VPN-only apps
+3. direct apps
+4. VPN-only destinations
+5. direct destinations
+6. the mode default
+
+Full details are in [docs/PLAN.md §4](docs/PLAN.md).
+
+## Known limitations
+
+- **Browser DNS-over-HTTPS** ("Secure DNS" in Firefox and Chrome) bypasses the system
+  resolver, so domain rules don't apply to those browsers. Turn it off in the browser
+  settings. CIDR, country and app rules still apply.
+- Apps are detected right after they start, so a few milliseconds of traffic can slip
+  past before their rules take effect.
+
+## Layout
+
+```
+cmd/vpn-protectord     daemon
+cmd/vpn-protectorctl   CLI
+internal/config        config schema, validation, atomic persistence
+internal/rules         domain matcher, compiled rule set, precedence (Decide)
+internal/buildinfo     version stamping
+docs/PLAN.md           design and milestones
+```
