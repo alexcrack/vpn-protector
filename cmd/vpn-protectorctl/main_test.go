@@ -30,7 +30,7 @@ func (f *fake) Status(context.Context) (api.Status, error) {
 		Version: "v1", Started: t0.Add(-90 * time.Minute), Enabled: true, Mode: "vpn-default", Rules: 3,
 		Network: &vpnstate.State{VPNActive: true, VPNs: []vpnstate.VPN{{Name: "outline0", Active: true}},
 			Uplink4: &vpnstate.Uplink{Name: "wlp0s20f3", Gateway: netip.MustParseAddr("192.168.10.1"), Metric: 600}, Warnings: []string{}},
-		DNS:      api.DNSStatus{Listen: "127.0.0.1:5300", Resolved: true, Guard: true, Upstreams: []string{"https://1.1.1.1/dns-query"}, Queries: 12, LastQuery: t0.Add(-5 * time.Second), LearnedDirect: 4},
+		DNS:      api.DNSStatus{Listen: "127.0.0.1:5300", Server: "192.0.0.8:5300", Link: "vpnprot0", Resolved: true, Guard: true, Upstreams: []string{"https://1.1.1.1/dns-query"}, Queries: 12, LastQuery: t0.Add(-5 * time.Second), LearnedDirect: 4},
 		Problems: []string{"something odd"},
 	}, f.err
 }
@@ -117,7 +117,7 @@ func TestUsageAndErrors(t *testing.T) {
 func TestStatusAndRules(t *testing.T) {
 	f := &fake{cfg: config.Default()}
 	_, out, _ := runCtl(t, f, "", "status")
-	for _, want := range []string{"up 1h30m0s", "ENABLED, mode vpn-default, 3 rules", "system DNS → proxy 127.0.0.1:5300 (guard on)",
+	for _, want := range []string{"up 1h30m0s", "ENABLED, mode vpn-default, 3 rules", "system DNS → proxy 192.0.0.8:5300 on vpnprot0 (guard on)",
 		"12 queries, 0 failures, last 5s ago; learned 4 direct", "CONNECTED (outline0)", "wlp0s20f3 via 192.168.10.1", "! something odd"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status lacks %q:\n%s", want, out)

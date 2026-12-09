@@ -208,9 +208,9 @@ func formatStatus(w io.Writer, st api.Status, now time.Time) {
 		if !d.Guard {
 			guard = "guard off"
 		}
-		p("DNS:", "system DNS → proxy %s (%s), upstreams %s", d.Listen, guard, strings.Join(d.Upstreams, ", "))
+		p("DNS:", "system DNS → proxy %s on %s (%s), upstreams %s", d.Server, d.Link, guard, strings.Join(d.Upstreams, ", "))
 	} else {
-		p("DNS:", "proxy %s NOT used by systemd-resolved", d.Listen)
+		p("DNS:", "proxy NOT used by systemd-resolved (also listening on %s)", d.Listen)
 	}
 	last := "never"
 	if !d.LastQuery.IsZero() {
