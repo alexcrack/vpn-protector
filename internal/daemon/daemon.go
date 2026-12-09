@@ -34,6 +34,7 @@ type Daemon struct {
 	cfg   *config.Config
 	fw    *firewall.Firewall
 	rt    *routing.Manager
+	dns   *dnsStack
 	state *vpnstate.State
 }
 
@@ -79,6 +80,21 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 	}
 	d.log.Info("firewall ruleset applied", "mode", cfg.Mode, "enabled", cfg.Enabled, "rules", len(cfg.Rules))
 
+	dns, err := startDNS(ctx, cfg, fw, d.log)
+	if err != nil {
+		return err
+	}
+	d.dns = dns
+	defer func() { // runs before the firewall/routing cleanup above
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.log.Info("DNS statistics", "summary", d.dns.summary())
+		if derr := d.dns.stop(); derr != nil {
+			d.log.Error("DNS cleanup incomplete", "err", derr)
+			err = errors.Join(err, derr)
+		}
+	}()
+
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
@@ -116,6 +132,9 @@ func (d *Daemon) Reload() error {
 		d.cfg = old
 		return err
 	}
+	if err := d.dns.reconfigure(cfg); err != nil {
+		d.log.Error("DNS reconfiguration failed", "err", err)
+	}
 	if routingOptions(old) != routingOptions(cfg) {
 		if err := d.rt.Close(); err != nil {
 			d.log.Warn("removing old routing setup", "err", err)
@@ -152,6 +171,7 @@ func (d *Daemon) onSnapshot(s vpnstate.Snapshot) {
 	if err := d.applyRouting(st); err != nil {
 		d.log.Error("routing update failed", "err", err)
 	}
+	d.dns.onState(context.Background(), d.cfg, s, st)
 	if d.state == nil || !reflect.DeepEqual(*d.state, st) {
 		d.logChanges(d.state, st)
 		d.state = &st
