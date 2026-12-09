@@ -36,7 +36,9 @@ var labDNS = netip.MustParseAddr("198.51.100.53")
 // zones: answers of the DNS server behind each path.
 var zones = map[string]map[string]string{
 	"isp": {"www.youtube.com.": "198.51.100.11", "vk.ru.": "192.0.2.99", "example.org.": "192.0.2.98"},
-	"vpn": {"www.youtube.com.": "198.51.100.10", "vk.ru.": "198.51.100.13", "example.org.": "198.51.100.10"},
+	// Each name gets its own address: addresses shared by a direct and an
+	// unlisted name follow the direct one (inherent to DNS-based routing).
+	"vpn": {"www.youtube.com.": "203.0.113.5", "vk.ru.": "198.51.100.13", "example.org.": "198.51.100.10"},
 }
 
 func (l *lab) dnsServer(ns netns.NsHandle, h *netlink.Handle, tag string) {
@@ -104,7 +106,7 @@ func TestDNSEndToEnd(t *testing.T) {
 			}
 			direct := "198.51.100.11" // resolved by the ISP's DNS via the marked socket
 			if route == config.DNSRouteVPN {
-				direct = "198.51.100.10"
+				direct = "203.0.113.5"
 			}
 			want("direct domain", direct, "ok isp 192.168.50.2")
 			want("vpn domain", "198.51.100.13", "ok vpn")
