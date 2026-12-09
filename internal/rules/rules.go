@@ -121,17 +121,21 @@ func (m *Matcher) Match(name string) (Verdict, string) {
 
 // Packet describes what is known about an outgoing packet at routing time.
 type Packet struct {
-	NeverTouch bool    // destination is loopback/private/CGNAT/... or never_touch
-	App        Verdict // verdict of the sending app's rule
-	Dst        Verdict // verdict of the destination (DNS-learned IP, CIDR, country)
+	// PreMarked: another program already set a firewall mark (WireGuard,
+	// Tailscale, SO_MARK users). Such packets are never touched.
+	PreMarked bool
+	// LAN: destination is loopback/private/CGNAT/link-local/multicast or in
+	// never_touch. Never rerouted; reachable by VPN-only apps if allow_lan.
+	LAN bool
+	App Verdict // verdict of the sending app's rule
+	Dst Verdict // verdict of the destination (DNS-learned IP, CIDR, country)
 }
 
 // Decision is what the daemon makes the kernel do with a packet.
 type Decision struct {
 	// Direct: mark the packet so it is routed via the physical gateway.
 	Direct bool
-	// RequireVPN: drop the packet unless it leaves via a VPN interface
-	// (allowLAN exemption is applied by the caller / firewall).
+	// RequireVPN: drop the packet unless it leaves via a VPN interface or lo.
 	RequireVPN bool
 	// Reason names the precedence step that decided (for diagnostics).
 	Reason string
@@ -139,12 +143,16 @@ type Decision struct {
 
 // Decide applies the precedence from docs/PLAN.md §4. enabled=false turns
 // rerouting off entirely while VPN-only enforcement stays active.
-func Decide(mode config.Mode, enabled bool, p Packet) Decision {
+func Decide(mode config.Mode, enabled, allowLAN bool, p Packet) Decision {
 	switch {
-	case p.NeverTouch:
-		return Decision{Reason: "never-touch destination"}
+	case p.PreMarked:
+		return Decision{Reason: "already marked by another program"}
+	case p.App == VPN && p.LAN && allowLAN:
+		return Decision{Reason: "VPN-only app, LAN destination allowed"}
 	case p.App == VPN:
 		return Decision{RequireVPN: true, Reason: "app is VPN-only"}
+	case p.LAN:
+		return Decision{Reason: "LAN / never-touch destination"}
 	case !enabled:
 		if p.Dst == VPN {
 			return Decision{RequireVPN: true, Reason: "destination is VPN-only (routing disabled)"}

@@ -6,8 +6,9 @@ Tailscale exit nodes). It never handles VPN keys or configs. It only decides, in
 kernel, which traffic leaves through the VPN and which leaves through the physical
 gateway.
 
-> **Status: pre-alpha (milestone M1).** The configuration model, rule engine and
-> read-only network status detection exist. Nothing changes the network yet.
+> **Status: pre-alpha (milestone M2).** The daemon detects VPN and uplink state and
+> enforces CIDR rules and modes in the kernel (nftables + policy routing). Domain
+> rules need the DNS proxy (M3), and app/country rules arrive in M5–M6.
 > See [docs/PLAN.md](docs/PLAN.md).
 
 ## Features (planned)
@@ -59,15 +60,42 @@ Useful daemon flags available now (none of them need root or change anything):
 ./bin/vpn-protectord --dry-run --watch          # print again on every network change
 ./bin/vpn-protectord --dry-run --json           # machine-readable status
 ./bin/vpn-protectord --dry-run --dump-snapshot  # raw links/routes/NM state for bug reports
+./bin/vpn-protectord --dry-run --ruleset        # nftables ruleset that would be installed
 ```
 
 `--dry-run` reads `/etc/vpn-protector/config.json` if it exists, and uses the
 defaults otherwise (`--config` points it elsewhere).
 
-Root-only integration tests (from M2) run in isolated network namespaces:
+Root-only integration tests build a throw-away lab of three network namespaces. One
+namespace hosts the code under test; the other two stand in for the ISP and the VPN
+server. Your own network is not touched:
 
 ```sh
-sudo make test-integration
+make test-integration                # builds as you, runs the test binary with sudo
+make test-integration RUN=TestAppRules
+```
+
+### Running the daemon (manual test)
+
+At this stage only CIDR rules have an effect. Example: send Cloudflare's 1.1.1.1
+directly and compare the public IP it reports.
+
+```sh
+./bin/vpn-protectord --print-default-config > /tmp/vp.json
+# edit /tmp/vp.json: add {"type":"cidr","value":"1.1.1.1","action":"direct","enabled":true}
+curl -s https://1.0.0.1/cdn-cgi/trace | grep ip=   # via VPN: the VPN exit IP
+sudo ./bin/vpn-protectord --config /tmp/vp.json    # Ctrl-C removes everything again
+curl -s https://1.1.1.1/cdn-cgi/trace | grep ip=   # (other terminal) your ISP IP
+sudo nft list table inet vpn_protector             # inspect the live ruleset
+```
+
+`SIGHUP` reloads the config. If the daemon was killed with `SIGKILL`, it cleans up the
+leftovers on its next start. You can also remove them by hand:
+
+```sh
+sudo nft delete table inet vpn_protector
+sudo ip rule flush protocol 186; sudo ip -6 rule flush protocol 186
+sudo ip route flush table 100;   sudo ip -6 route flush table 100
 ```
 
 ## Configuration
@@ -116,6 +144,10 @@ internal/config        config schema, validation, atomic persistence
 internal/rules         domain matcher, compiled rule set, precedence (Decide)
 internal/vpnstate      VPN / uplink / egress detection from a snapshot (pure logic)
 internal/netwatch      snapshot collection (rtnetlink, NetworkManager D-Bus), change watcher
+internal/firewall      nftables table: classification, guard, masquerade (+ interpreter test)
+internal/routing       policy rules, table 100, rp_filter
+internal/daemon        wiring: apply, watch, reload (SIGHUP), cleanup
+test/integration       root-only tests in network namespaces
 internal/buildinfo     version stamping
 docs/PLAN.md           design and milestones
 ```

@@ -86,52 +86,69 @@ Unified rule list (replaces separate bypass/exception lists):
 
 Precedence per packet (first match wins):
 
-1. Never-touch destinations: loopback, RFC1918, CGNAT 100.64/10 (Tailscale), link-local,
-   multicast, ULA → normal routing, never marked.
-2. App `vpn` (VPN-only / kill switch) → never marked; blocked if not leaving via VPN iface.
-3. App `direct` → marked direct.
-4. Destination `vpn` (domain-learned IP / CIDR / country) → not marked; blocked if VPN down.
-5. Destination `direct` → marked direct.
-6. Mode default: vpn-default → not marked; direct-default → marked direct.
+1. Packet already carries a mark (WireGuard, Tailscale, SO_MARK users) → untouched.
+2. App `vpn` (VPN-only / kill switch) → never rerouted; must leave via a VPN interface or
+   `lo`, except LAN destinations when `allow_lan` is on.
+3. LAN / never-touch destinations: loopback, RFC1918, CGNAT 100.64/10 (Tailscale),
+   link-local, multicast, ULA, `never_touch` → normal routing, never marked.
+4. App `direct` → direct.
+5. Destination `vpn` (domain-learned IP / CIDR / country) → must leave via VPN.
+6. Destination `direct` → direct.
+7. Mode default: vpn-default → normal routing; direct-default → direct.
 
-"Blocked if VPN down" for `vpn` destinations applies in both modes (a VPN-listed
+"Must leave via VPN" for `vpn` destinations applies in both modes (a VPN-listed
 destination never leaves unprotected).
 
-`enabled=false` turns rerouting off (nothing is marked direct) but keeps VPN-only
-enforcement for `vpn` apps and destinations — disabling split tunneling never opens a
-leak. Reference implementation: `rules.Decide` (unit-tested; the nftables generator is
-tested against it).
+`enabled=false` turns rerouting off (steps 4, 6, 7) but keeps VPN-only enforcement for
+`vpn` apps and destinations — disabling split tunneling never opens a leak.
+Reference implementation: `rules.Decide`. The generated nftables expressions are checked
+against it by an interpreter test over all 672 combinations of mode × enabled × allow_lan ×
+app × destination kind × family × pre-marked.
 
 ## 5. Kernel design
 
-### 5.1 nftables — table `inet vpn_protector` (recreated atomically at start, deleted on stop)
+### 5.1 nftables — table `inet vpn_protector` (rebuilt atomically, deleted on stop)
+
+Two marks (configurable): **direct** `0x1` (routed via table 100) and **guard** `0x2`
+(VPN-only). The kernel allows the `socket cgroupv2` expression only in prerouting/input/
+output, but the egress interface is only final in postrouting — so classification happens
+in output and the guard mark carries the verdict to postrouting.
 
 Sets:
-- `dst_direct4/6`, `dst_vpn4/6` — dynamic, learned from DNS; expiry managed by daemon
-  (`ip_ttl`, default 6 h, refreshed on each lookup).
-- `net_direct4/6`, `net_vpn4/6` — interval sets: CIDR rules + GeoIP prefixes.
-- `local4/6` — never-touch ranges (constant).
-- `cg_direct`, `cg_vpn` — type `cgroupsv2`, cgroup ids of app cgroups.
+- `lan4/6` — never-touch ranges (interval).
+- `net_direct4/6`, `net_vpn4/6` — CIDR rules + GeoIP prefixes (interval; overlapping and
+  adjacent prefixes are merged, the kernel rejects overlaps; elements are sent in chunks
+  within one transaction — tested with 30 000 prefixes).
+- `dst_direct4/6`, `dst_vpn4/6` — DNS-learned addresses; expiry managed by the daemon.
+- `cg_direct`, `cg_vpn` — `cgroupsv2` ids of app cgroups.
 
 Chains:
-- `route_out` — `type route hook output priority mangle`: implements precedence 1–6, sets
-  `meta mark = DIRECT` (only if mark is 0 — don't clobber WireGuard/Tailscale marks) and
-  copies it to `ct mark`; restores `meta mark` from `ct mark` for existing connections
-  (connections stay on their path even after a set entry expires).
-  `socket cgroupv2 level N` lookups are generated for levels 1..10 against `cg_*` sets
+- `route_out` — `type route hook output priority mangle`: precedence steps 1–7.
+  Established direct connections stay direct via `ct mark` even after their address
+  expired from a DNS set. `socket cgroupv2 level 1..10` lookups against the `cg_*` sets
   (ids are unique inodes, so one set serves all levels).
-- `nat_post` — `type nat hook postrouting priority srcnat`: `meta mark DIRECT masquerade`.
+- `vpn_app`, `direct`, `guard` — regular chains setting the marks.
+- `guard_post` — `type filter hook postrouting priority filter`: guard-marked packets are
+  dropped unless `oifname` is `lo` or matches `vpn_interfaces` (local senders get EPERM).
+- `nat_post` — `type nat hook postrouting priority srcnat`: `meta mark 0x1 masquerade`.
   **Required**: the source address was chosen by the VPN route at connect() time.
-- `guard_post` — `type filter hook postrouting priority filter` (postrouting because the
-  final oif is only known there): for `cg_vpn` sockets and `vpn` destinations, drop if
-  oif is not `lo`, not a VPN interface pattern, and (if `allow_lan`) dst not private.
+
+Every rule carries its nft text as a comment (`sudo nft list table inet vpn_protector`);
+`vpn-protectord --dry-run --ruleset` prints the same ruleset without root.
+Updates of dynamic sets skip already present / absent elements, so a delete never fails
+a transaction; dynamic contents survive rebuilds.
 
 ### 5.2 Policy routing (rtnetlink)
 - Physical uplink = lowest-metric default route in `main` whose link is not a VPN/ignored
   pattern (handles Outline's `default dev outline0 metric 50` + Wi-Fi `metric 600`).
 - Table `100`: `default via <gw> dev <phys> onlink` (v4, and v6 if present).
-- Rules (v4+v6): `fwmark DIRECT lookup 100 priority 100`.
-- `rp_filter=2` on the physical iface (original value restored on stop/uplink change).
+- Rules (v4+v6), tagged with rtnetlink protocol 186 so restarts after a crash find them:
+  - `fwmark 0x1 lookup main suppress_prefixlength 1 priority 99` (v6: `4`) — specific routes
+    in `main` (LAN, subnets pushed by a VPN, the VPN server's host route) stay authoritative
+    for direct traffic; only default-ish routes are skipped. Important in direct-default.
+  - `fwmark 0x1 lookup 100 priority 100`.
+- `rp_filter=2` on the physical iface when the effective value max(all, dev) is strict;
+  the original is restored on stop/uplink change (after a crash it stays loose — harmless).
 - Recomputed on every rtnetlink/NM event (debounced ~300 ms).
 
 ### 5.3 VPN detection
@@ -233,7 +250,7 @@ cgroup.procs + /proc/sys writes, reading other users' `/proc/PID/exe`).
 ## 12. Milestones
 1. ✅ **M0** Repo skeleton, Makefile, config + rules (with tests).
 2. ✅ **M1** VPN/uplink detection + netwatch, `--dry-run` status on the real machine.
-3. **M2** Routing + nftables (marking, masquerade, guard) + integration tests.
+3. 🧪 **M2** Routing + nftables (marking, masquerade, guard) + integration tests.
 4. **M3** DNS proxy (DoH/DoT/plain) + resolved integration/guard.
 5. **M4** D-Bus API + `vpn-protectorctl`.
 6. **M5** GeoIP.

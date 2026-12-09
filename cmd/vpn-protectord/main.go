@@ -1,7 +1,8 @@
 // Command vpn-protectord is the privileged split-tunneling daemon.
 //
-// Implemented so far: configuration handling (M0) and read-only network
-// status detection (M1, --dry-run). Kernel changes arrive in M2+.
+// Without flags it runs as a daemon (root / CAP_NET_ADMIN): installs the
+// nftables table, keeps policy routing in sync with the network and removes
+// everything on SIGINT/SIGTERM. SIGHUP reloads the config file.
 package main
 
 import (
@@ -19,7 +20,10 @@ import (
 
 	"vpn-protector/internal/buildinfo"
 	"vpn-protector/internal/config"
+	"vpn-protector/internal/daemon"
+	"vpn-protector/internal/firewall"
 	"vpn-protector/internal/netwatch"
+	"vpn-protector/internal/rules"
 	"vpn-protector/internal/vpnstate"
 )
 
@@ -36,6 +40,7 @@ type options struct {
 	watch        bool
 	jsonOut      bool
 	dumpSnapshot bool
+	ruleset      bool
 	logLevel     string
 }
 
@@ -51,6 +56,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&o.watch, "watch", false, "with --dry-run: keep running and print status on every change")
 	fs.BoolVar(&o.jsonOut, "json", false, "with --dry-run: print JSON instead of text")
 	fs.BoolVar(&o.dumpSnapshot, "dump-snapshot", false, "with --dry-run: print the raw snapshot (links, routes, NM) as JSON, for bug reports")
+	fs.BoolVar(&o.ruleset, "ruleset", false, "with --dry-run: print the nftables ruleset that would be installed")
 	fs.StringVar(&o.logLevel, "log-level", "info", "debug, info, warn or error")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -98,8 +104,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return dryRun(ctx, o, cfg, log, stdout, stderr)
 	}
 
-	fmt.Fprintln(stderr, "vpn-protectord: daemon mode is not implemented yet (milestone M2+); try --dry-run")
-	return 1
+	if err := daemon.CheckPrivileges(); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	log.Info("starting", "version", buildinfo.String(), "config", o.cfgPath)
+	if err := daemon.New(o.cfgPath, log).Run(ctx); err != nil {
+		log.Error("exiting", "err", err)
+		return 1
+	}
+	log.Info("stopped")
+	return 0
 }
 
 func dryRun(ctx context.Context, o options, cfg *config.Config, log *slog.Logger, stdout, stderr io.Writer) int {
@@ -125,6 +140,10 @@ func dryRun(ctx context.Context, o options, cfg *config.Config, log *slog.Logger
 		}
 	}
 
+	if o.ruleset {
+		firewall.Render(stdout, firewall.SpecFrom(cfg, rules.Compile(cfg)))
+		return 0
+	}
 	if !o.watch {
 		s, err := col.Collect(ctx)
 		if err != nil {
