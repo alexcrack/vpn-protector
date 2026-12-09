@@ -72,33 +72,32 @@ func TestCompile(t *testing.T) {
 func TestDecide(t *testing.T) {
 	vd, dd := config.ModeVPNDefault, config.ModeDirectDefault
 	cases := []struct {
-		name       string
-		mode       config.Mode
-		enabled    bool
-		p          Packet
-		direct     bool
-		requireVPN bool
+		name              string
+		mode              config.Mode
+		enabled, allowLAN bool
+		p                 Packet
+		direct, reqVPN    bool
 	}{
-		{"unmatched vpn-default", vd, true, Packet{}, false, false},
-		{"unmatched direct-default", dd, true, Packet{}, true, false},
-		{"direct dst", vd, true, Packet{Dst: Direct}, true, false},
-		{"vpn dst in direct-default", dd, true, Packet{Dst: VPN}, false, true},
-		{"vpn dst in vpn-default is still enforced", vd, true, Packet{Dst: VPN}, false, true},
-		{"never-touch beats everything", dd, true, Packet{NeverTouch: true, App: VPN, Dst: VPN}, false, false},
-		{"vpn app beats direct dst", vd, true, Packet{App: VPN, Dst: Direct}, false, true},
-		{"direct app beats vpn dst", vd, true, Packet{App: Direct, Dst: VPN}, true, false},
-		{"disabled: no rerouting", dd, false, Packet{Dst: Direct}, false, false},
-		{"disabled: vpn app still enforced", vd, false, Packet{App: VPN}, false, true},
-		{"disabled: vpn dst still enforced", vd, false, Packet{Dst: VPN}, false, true},
-		{"disabled: direct app not rerouted", vd, false, Packet{App: Direct}, false, false},
+		{"unmatched vpn-default", vd, true, true, Packet{}, false, false},
+		{"unmatched direct-default", dd, true, true, Packet{}, true, false},
+		{"direct dst", vd, true, true, Packet{Dst: Direct}, true, false},
+		{"vpn dst in direct-default", dd, true, true, Packet{Dst: VPN}, false, true},
+		{"vpn dst in vpn-default is still enforced", vd, true, true, Packet{Dst: VPN}, false, true},
+		{"pre-marked is never touched", dd, true, false, Packet{PreMarked: true, App: VPN, Dst: VPN}, false, false},
+		{"LAN never rerouted", dd, true, true, Packet{LAN: true, App: Direct, Dst: Direct}, false, false},
+		{"vpn app to LAN allowed", vd, true, true, Packet{LAN: true, App: VPN}, false, false},
+		{"vpn app to LAN forbidden", vd, true, false, Packet{LAN: true, App: VPN}, false, true},
+		{"vpn app beats direct dst", vd, true, true, Packet{App: VPN, Dst: Direct}, false, true},
+		{"direct app beats vpn dst", vd, true, true, Packet{App: Direct, Dst: VPN}, true, false},
+		{"disabled: no rerouting", dd, false, true, Packet{Dst: Direct}, false, false},
+		{"disabled: vpn app still enforced", vd, false, true, Packet{App: VPN}, false, true},
+		{"disabled: vpn dst still enforced", vd, false, true, Packet{Dst: VPN}, false, true},
+		{"disabled: direct app not rerouted", vd, false, true, Packet{App: Direct}, false, false},
 	}
 	for _, c := range cases {
-		d := Decide(c.mode, c.enabled, c.p)
-		if d.Direct != c.direct || d.RequireVPN != c.requireVPN || d.Reason == "" {
-			t.Errorf("%s: got %+v want direct=%v requireVPN=%v", c.name, d, c.direct, c.requireVPN)
-		}
-		if d.Direct && d.RequireVPN {
-			t.Errorf("%s: contradictory decision %+v", c.name, d)
+		d := Decide(c.mode, c.enabled, c.allowLAN, c.p)
+		if d.Direct != c.direct || d.RequireVPN != c.reqVPN || d.Reason == "" {
+			t.Errorf("%s: got %+v want direct=%v requireVPN=%v", c.name, d, c.direct, c.reqVPN)
 		}
 	}
 }

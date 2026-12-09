@@ -94,7 +94,11 @@ type GeoIP struct {
 }
 
 type Routing struct {
-	FwMark       uint32 `json:"fwmark"`
+	// FwMark marks packets routed via the physical gateway (table Table).
+	FwMark uint32 `json:"fwmark"`
+	// GuardMark marks VPN-only packets; postrouting drops them unless they
+	// leave via a VPN interface or lo. Must differ from FwMark.
+	GuardMark    uint32 `json:"guard_mark"`
 	Table        int    `json:"table"`
 	RulePriority int    `json:"rule_priority"`
 	// IPTTLSeconds: how long a DNS-learned IP stays in a set after the last
@@ -140,7 +144,7 @@ func Default() *Config {
 			},
 		},
 		Routing: Routing{
-			FwMark: 0x1, Table: 100, RulePriority: 100,
+			FwMark: 0x1, GuardMark: 0x2, Table: 100, RulePriority: 100,
 			IPTTLSeconds: 6 * 3600, IPv6: true, SetRPFilter: true,
 		},
 		NeverTouch:       []string{},

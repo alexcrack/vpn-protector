@@ -78,15 +78,15 @@ func (c *Config) Normalize() error {
 	}
 
 	r := &c.Routing
-	if r.FwMark == 0 {
-		add("routing.fwmark must be non-zero")
+	if r.FwMark == 0 || r.GuardMark == 0 || r.FwMark == r.GuardMark {
+		add("routing.fwmark and routing.guard_mark must be non-zero and different")
 	}
 	switch {
 	case r.Table <= 0, r.Table >= 1<<31-1, r.Table == 253, r.Table == 254, r.Table == 255:
 		add("routing.table must be a free table id (not 0/253/254/255)")
 	}
-	if r.RulePriority <= 0 || r.RulePriority >= 32766 {
-		add("routing.rule_priority must be in 1..32765")
+	if r.RulePriority <= 1 || r.RulePriority >= 32766 {
+		add("routing.rule_priority must be in 2..32765 (priority-1 is used too)")
 	}
 	if r.IPTTLSeconds < 60 {
 		add("routing.ip_ttl_seconds must be >= 60")

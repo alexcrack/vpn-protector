@@ -23,10 +23,11 @@ test:
 test-race:
 	$(GO) test -race ./...
 
-# Root-only tests in isolated network namespaces (from M2). Run as:
-#   sudo make test-integration
+# Root-only tests in throw-away network namespaces (your own network is not
+# touched). Compiled as you, executed via sudo.
 test-integration:
-	$(GO) test -tags integration -count=1 ./test/integration/...
+	$(GO) test -c -tags integration -o $(BIN)/integration.test ./test/integration
+	sudo $(BIN)/integration.test -test.v -test.count=1 $(if $(RUN),-test.run '$(RUN)')
 
 vet:
 	$(GO) vet ./...
