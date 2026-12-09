@@ -37,6 +37,18 @@ func TestStripCatchAll(t *testing.T) {
 	}
 }
 
+func TestHasServer(t *testing.T) {
+	listen := netip.MustParseAddrPort("127.0.0.1:5300")
+	// As seen on the dev machine: global proxy reported with ifindex 1.
+	servers := []Server{{1, 2, []byte{127, 0, 0, 1}, 5300, ""}, {25, 2, []byte{1, 1, 1, 1}, 0, ""}}
+	if !HasServer(servers, listen) {
+		t.Fatal("proxy reported with ifindex 1 not recognized")
+	}
+	if HasServer(servers[1:], listen) || HasServer([]Server{{0, 2, []byte{127, 0, 0, 1}, 53, ""}}, listen) {
+		t.Fatal("other servers/ports must not match")
+	}
+}
+
 // TestLiveReadOnly decodes the real resolved state (no changes are made).
 func TestLiveReadOnly(t *testing.T) {
 	c, err := dbus.ConnectSystemBus()

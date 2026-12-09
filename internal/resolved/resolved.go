@@ -103,7 +103,10 @@ func (m *Manager) Install(ctx context.Context) error {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("systemd-resolved did not pick up %s: %v", DropInName, err)
+			if err != nil {
+				return fmt.Errorf("checking whether systemd-resolved picked up %s: %w", DropInName, err)
+			}
+			return fmt.Errorf("systemd-resolved does not list %s as a DNS server after reloading with %s", m.listen, DropInName)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -148,24 +151,33 @@ func (m *Manager) usesProxyLocked(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// a(iiayqs): ifindex, family, address, port, server name
-	var servers []struct {
-		Ifindex int32
-		Family  int32
-		Addr    []byte
-		Port    uint16
-		Name    string
-	}
+	var servers []Server
 	if err := dbus.Store([]any{v.Value()}, &servers); err != nil {
 		return false, err
 	}
+	return HasServer(servers, m.listen), nil
+}
+
+// Server is one DNSEx entry: a(iiayqs).
+type Server struct {
+	Ifindex int32
+	Family  int32
+	Addr    []byte
+	Port    uint16
+	Name    string
+}
+
+// HasServer reports whether the proxy address is among the servers.
+// The ifindex is ignored: resolved reports global loopback servers with
+// ifindex 1 (lo), not 0, and no link carries the proxy's address anyway.
+func HasServer(servers []Server, listen netip.AddrPort) bool {
 	for _, s := range servers {
 		a, ok := netip.AddrFromSlice(s.Addr)
-		if ok && s.Ifindex == 0 && a.Unmap() == m.listen.Addr() && s.Port == m.listen.Port() {
-			return true, nil
+		if ok && a.Unmap() == listen.Addr() && s.Port == listen.Port() {
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 // Guard removes "~." from the given links (all but loopback). Safe to call

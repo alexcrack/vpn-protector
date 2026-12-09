@@ -359,3 +359,36 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestDoHRetriesBrokenConnection(t *testing.T) {
+	var n atomic.Int32
+	inner := &fakeDNS{tag: 5}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			panic(http.ErrAbortHandler) // connection/stream dies mid-request
+		}
+		body, _ := io.ReadAll(r.Body)
+		q := new(dns.Msg)
+		_ = q.Unpack(body)
+		dw := &dohWriter{}
+		inner.ServeDNS(dw, q)
+		out, _ := dw.msg.Pack()
+		w.Header().Set("Content-Type", "application/dns-message")
+		_, _ = w.Write(out)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+
+	u, err := NewUpstream(srv.URL+"/dns-query", UpstreamOptions{RootCAs: roots})
+	must(t, err)
+	defer u.Close()
+	m := new(dns.Msg)
+	m.SetQuestion("a.example.", dns.TypeA)
+	r, err := u.Exchange(context.Background(), m)
+	if err != nil || len(r.Answer) != 2 || n.Load() != 2 {
+		t.Fatalf("retry: %v %v requests=%d", r, err, n.Load())
+	}
+}
