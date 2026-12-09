@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"reflect"
 	"syscall"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"vpn-protector/internal/daemon"
 	"vpn-protector/internal/events"
 	"vpn-protector/internal/firewall"
+	"vpn-protector/internal/geoip"
 	"vpn-protector/internal/netwatch"
 	"vpn-protector/internal/rules"
 	"vpn-protector/internal/vpnstate"
@@ -44,6 +46,7 @@ type options struct {
 	ruleset      bool
 	logLevel     string
 	noDBus       bool
+	stateDir     string
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -60,6 +63,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&o.dumpSnapshot, "dump-snapshot", false, "with --dry-run: print the raw snapshot (links, routes, NM) as JSON, for bug reports")
 	fs.BoolVar(&o.ruleset, "ruleset", false, "with --dry-run: print the nftables ruleset that would be installed")
 	fs.StringVar(&o.logLevel, "log-level", "info", "debug, info, warn or error")
+	fs.StringVar(&o.stateDir, "state-dir", "/var/lib/vpn-protector", "directory for caches (GeoIP data)")
 	fs.BoolVar(&o.noDBus, "no-dbus", false, "do not serve the D-Bus API (development; no single-instance guard)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -114,7 +118,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	log.Info("starting", "version", buildinfo.String(), "config", o.cfgPath)
-	if err := daemon.New(o.cfgPath, log, ev, !o.noDBus).Run(ctx); err != nil {
+	if err := daemon.New(o.cfgPath, o.stateDir, log, ev, !o.noDBus).Run(ctx); err != nil {
 		log.Error("exiting", "err", err)
 		return 1
 	}
@@ -146,7 +150,16 @@ func dryRun(ctx context.Context, o options, cfg *config.Config, log *slog.Logger
 	}
 
 	if o.ruleset {
-		firewall.Render(stdout, firewall.SpecFrom(cfg, rules.Compile(cfg)))
+		rs := rules.Compile(cfg)
+		spec := firewall.SpecFrom(cfg, rs)
+		geo := geoip.New(filepath.Join(o.stateDir, "geoip"), cfg.GeoIP.Sources, log)
+		if err := geo.Load(); err != nil {
+			log.Warn("GeoIP cache", "err", err)
+		}
+		if missing := spec.AddCountries(rs, geo.Lookup); len(missing) > 0 {
+			fmt.Fprintf(stdout, "# no GeoIP data in %s for: %v\n", o.stateDir, missing)
+		}
+		firewall.Render(stdout, spec)
 		return 0
 	}
 	if !o.watch {

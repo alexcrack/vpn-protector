@@ -6,10 +6,10 @@ Tailscale exit nodes). It never handles VPN keys or configs. It only decides, in
 kernel, which traffic leaves through the VPN and which leaves through the physical
 gateway.
 
-> **Status: pre-alpha (milestone M4).** The daemon detects VPN and uplink state, runs
-> the DNS proxy, enforces domain and CIDR rules and modes in the kernel (nftables +
-> policy routing), and is controlled with `vpn-protectorctl` over D-Bus. Country and app
-> rules arrive in M5–M6, the tray app in M7.
+> **Status: pre-alpha (milestone M5).** The daemon detects VPN and uplink state, runs
+> the DNS proxy, enforces domain, CIDR and country rules and modes in the kernel
+> (nftables + policy routing), and is controlled with `vpn-protectorctl` over D-Bus. App
+> rules arrive in M6, the tray app in M7.
 > See [docs/PLAN.md](docs/PLAN.md).
 
 ## Features (planned)
@@ -97,6 +97,8 @@ service:
 ./bin/vpn-protectorctl add domain ipinfo.io direct --comment "test"
 ./bin/vpn-protectorctl log -f &          # live events
 resolvectl status vpnprot0               # DNS server 192.0.0.8:5300, domain ~.
+./bin/vpn-protectorctl add country BY direct   # first country rule: GeoIP downloads (~45 MB)
+./bin/vpn-protectorctl geoip             # data age, sources, prefixes per country
 curl -s https://ipinfo.io/ip; echo       # your ISP address (direct)
 curl -s https://api.ipify.org; echo      # the VPN exit address
 sudo nft list set inet vpn_protector dst_direct4   # learned addresses
@@ -178,6 +180,7 @@ internal/firewall      nftables table: classification, guard, masquerade (+ inte
 internal/routing       policy rules, table 100, rp_filter
 internal/dnsproxy      DNS proxy, DoH/DoT/plain upstream pools
 internal/learn         DNS-learned addresses: lifetime, reclassification
+internal/geoip         RIR statistics: download, MD5 check, cache, parsing
 internal/resolved      systemd-resolved: proxy link (vpnprot0), "~." guard
 internal/events        event history (GetEvents, live log)
 internal/api           D-Bus API: names, payloads, server, client

@@ -31,7 +31,7 @@ type Spec struct {
 	VPNIfaces []string
 	// LAN: destinations never rerouted (builtin ranges + never_touch).
 	LAN []netip.Prefix
-	// Static networks from CIDR rules (and GeoIP countries from M5).
+	// Static networks from CIDR rules and GeoIP countries.
 	NetDirect, NetVPN []netip.Prefix
 }
 
@@ -69,6 +69,31 @@ func SpecFrom(c *config.Config, rs *rules.Set) Spec {
 		}
 	}
 	return s
+}
+
+// CountryLookup returns a country's prefixes; ok is false without data.
+type CountryLookup func(cc string) (v4, v6 []netip.Prefix, ok bool)
+
+// AddCountries adds the prefixes of the countries in country rules to the
+// static networks and returns the countries without data (their rules
+// match nothing until the data arrives).
+func (s *Spec) AddCountries(rs *rules.Set, lookup CountryLookup) (missing []string) {
+	for _, v := range []rules.Verdict{rules.Direct, rules.VPN} {
+		for _, cc := range rs.Countries[v] {
+			v4, v6, ok := lookup(cc)
+			if !ok {
+				missing = append(missing, cc)
+				continue
+			}
+			dst := &s.NetDirect
+			if v == rules.VPN {
+				dst = &s.NetVPN
+			}
+			*dst = append(append(*dst, v4...), v6...)
+		}
+	}
+	slices.Sort(missing)
+	return slices.Compact(missing)
 }
 
 // interval is a half-open address range [Start, End). Open means the range

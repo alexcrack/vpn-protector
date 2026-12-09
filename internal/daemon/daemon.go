@@ -11,9 +11,11 @@ import (
 	"os"
 	"os/signal"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"vpn-protector/internal/config"
 	"vpn-protector/internal/events"
 	"vpn-protector/internal/firewall"
+	"vpn-protector/internal/geoip"
 	"vpn-protector/internal/netwatch"
 	"vpn-protector/internal/routing"
 	"vpn-protector/internal/rules"
@@ -32,11 +35,13 @@ import (
 )
 
 type Daemon struct {
-	log     *slog.Logger
-	cfgPath string
-	ev      *events.Log
-	useDBus bool
-	started time.Time
+	log      *slog.Logger
+	cfgPath  string
+	stateDir string
+	ev       *events.Log
+	now      func() time.Time
+	useDBus  bool
+	started  time.Time
 
 	mu    sync.Mutex
 	cfg   *config.Config
@@ -46,12 +51,21 @@ type Daemon struct {
 	srv   *api.Server // nil with --no-dbus
 	snap  *vpnstate.Snapshot
 	state *vpnstate.State
+
+	geo           *geoip.Store
+	geoKick       chan struct{}
+	geoForce      atomic.Bool
+	geoNext       time.Time
+	geoRefreshing bool
+	geoMissing    []string // countries in rules without data
 }
 
-// New creates a daemon. ev receives the log records (see events.Handler);
-// useDBus=false skips the bus (development without the policy installed).
-func New(cfgPath string, log *slog.Logger, ev *events.Log, useDBus bool) *Daemon {
-	return &Daemon{cfgPath: cfgPath, log: log, ev: ev, useDBus: useDBus}
+// New creates a daemon. stateDir holds caches (GeoIP); ev receives the log
+// records (see events.Handler); useDBus=false skips the bus (development
+// without the policy installed).
+func New(cfgPath, stateDir string, log *slog.Logger, ev *events.Log, useDBus bool) *Daemon {
+	return &Daemon{cfgPath: cfgPath, stateDir: stateDir, log: log, ev: ev, useDBus: useDBus,
+		now: time.Now, geoKick: make(chan struct{}, 1)}
 }
 
 func routingOptions(c *config.Config) routing.Options {
@@ -83,11 +97,12 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 		}
 	}
 
+	geo := d.newGeoStore(cfg)
 	fw, err := firewall.New()
 	if err != nil {
 		return err
 	}
-	d.cfg, d.fw = cfg, fw
+	d.cfg, d.fw, d.geo = cfg, fw, geo
 	d.rt = routing.New(nil, nil, routingOptions(cfg), d.log)
 
 	defer func() {
@@ -106,6 +121,9 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 		return err
 	}
 	d.log.Info("firewall ruleset applied", "mode", cfg.Mode, "enabled", cfg.Enabled, "rules", len(cfg.Rules))
+	if len(d.geoMissing) > 0 {
+		d.log.Warn("country rules without GeoIP data are inactive for now", "countries", d.geoMissing)
+	}
 
 	nm := netwatch.NewNMClient(d.log)
 	defer nm.Close()
@@ -137,6 +155,8 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 		defer d.ev.Subscribe(nil)
 		d.log.Info("D-Bus API ready", "name", api.BusName)
 	}
+
+	go d.geoLoop(ctx)
 
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
@@ -179,12 +199,16 @@ func (d *Daemon) Reload() error {
 // applyConfigLocked makes cfg the active configuration. On error the
 // previous configuration stays active.
 func (d *Daemon) applyConfigLocked(cfg *config.Config) error {
-	old := d.cfg
+	old, oldGeo := d.cfg, d.geo
 	d.cfg = cfg
+	if !slices.Equal(old.GeoIP.Sources, cfg.GeoIP.Sources) {
+		d.geo = d.newGeoStore(cfg)
+	}
 	if err := d.applyFirewall(); err != nil {
-		d.cfg = old
+		d.cfg, d.geo = old, oldGeo
 		return err
 	}
+	d.kickGeo(false) // country rules or refresh interval may have changed
 	if err := d.dns.reconfigure(cfg); err != nil {
 		d.log.Error("DNS reconfiguration failed", "err", err)
 	}
@@ -260,8 +284,9 @@ func (d *Daemon) statusLocked() api.Status {
 	st := api.Status{
 		Version: buildinfo.String(), Started: d.started,
 		Enabled: d.cfg.Enabled, Mode: string(d.cfg.Mode), Rules: len(d.cfg.Rules),
-		Network: d.state, DNS: d.dns.status(d.cfg), Problems: []string{},
+		Network: d.state, DNS: d.dns.status(d.cfg), GeoIP: d.geoStatusLocked(), Problems: []string{},
 	}
+	st.Problems = append(st.Problems, d.geoProblemsLocked(st.GeoIP)...)
 	if !st.DNS.Resolved {
 		st.Problems = append(st.Problems, "systemd-resolved does not use the DNS proxy: domain rules are inactive")
 	}
@@ -275,7 +300,10 @@ func (d *Daemon) statusLocked() api.Status {
 }
 
 func (d *Daemon) applyFirewall() error {
-	return d.fw.Apply(firewall.SpecFrom(d.cfg, rules.Compile(d.cfg)))
+	rs := rules.Compile(d.cfg)
+	spec := firewall.SpecFrom(d.cfg, rs)
+	d.geoMissing = spec.AddCountries(rs, d.geo.Lookup)
+	return d.fw.Apply(spec)
 }
 
 func (d *Daemon) applyRouting(st vpnstate.State) error {

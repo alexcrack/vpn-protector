@@ -120,6 +120,11 @@ func (c *Client) RemoveRule(ctx context.Context, t config.RuleType, value string
 	return c.call(ctx, "RemoveRule", nil, mustJSON(config.Rule{Type: t, Value: value}))
 }
 
+// RefreshGeoIP starts a download; watch Status().GeoIP for the result.
+func (c *Client) RefreshGeoIP(ctx context.Context) error {
+	return c.call(ctx, "RefreshGeoIP", nil)
+}
+
 func (c *Client) Events(ctx context.Context, since uint64) ([]events.Event, error) {
 	var evs []events.Event
 	return evs, c.call(ctx, "GetEvents", &evs, since)

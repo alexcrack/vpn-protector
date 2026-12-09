@@ -12,6 +12,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
+	"vpn-protector/internal/geoip"
 	"vpn-protector/internal/vpnstate"
 )
 
@@ -47,6 +48,7 @@ type Status struct {
 	// Network is nil until the first network snapshot was analyzed.
 	Network *vpnstate.State `json:"network"`
 	DNS     DNSStatus       `json:"dns"`
+	GeoIP   GeoIPStatus     `json:"geoip"`
 	// Problems are conditions that need the user's attention (resolved not
 	// using the proxy, no uplink, …), in addition to Network.Warnings.
 	Problems []string `json:"problems"`
@@ -67,4 +69,25 @@ type DNSStatus struct {
 	LastQuery     time.Time `json:"last_query"`
 	LearnedDirect int       `json:"learned_direct"`
 	LearnedVPN    int       `json:"learned_vpn"`
+}
+
+type GeoIPStatus struct {
+	// Updated: download time of the oldest source in use (zero: incomplete).
+	Updated     time.Time `json:"updated"`
+	LastAttempt time.Time `json:"last_attempt"`
+	// NextRefresh is zero when nothing is scheduled (no country rules).
+	NextRefresh time.Time          `json:"next_refresh"`
+	Refreshing  bool               `json:"refreshing"`
+	Sources     []geoip.SourceInfo `json:"sources"`
+	// Countries lists the countries used by enabled rules.
+	Countries []CountryStatus `json:"countries"`
+}
+
+type CountryStatus struct {
+	Code   string `json:"code"`
+	Action string `json:"action"`
+	V4     int    `json:"v4_prefixes"`
+	V6     int    `json:"v6_prefixes"`
+	// Missing: no data for this country, so its rule matches nothing.
+	Missing bool `json:"missing"`
 }

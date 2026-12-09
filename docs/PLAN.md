@@ -224,10 +224,24 @@ Changes: rtnetlink link/addr/route subscriptions (all tables) + NM signals, debo
     reset (verified live), so it could not be undone without restarting resolved.
 
 ## 7. GeoIP
-- Source: RIR delegated-extended stats (RIPE NCC, ARIN, APNIC, LACNIC, AFRINIC) + `.md5`
-  verification; IPv4 ranges converted to minimal CIDRs, IPv6 as given.
-- Cached in `/var/lib/vpn-protector/geoip/`; refreshed weekly and on demand; the last good
-  cache is used when offline. Only countries referenced by rules are loaded into sets.
+- Source: RIR delegated-extended stats (RIPE NCC, ARIN, APNIC, LACNIC, AFRINIC), ~45 MB in
+  total. Each file is checked against its `.md5` (formats differ: the 32-hex token is
+  used), with one retry if the file changed between the two downloads, and must parse as a
+  stats file (a captive-portal page that "verifies" is rejected).
+- Parsing: only `allocated`/`assigned` IPv4/IPv6 records with a two-letter code. IPv4
+  ranges (counts are often not powers of two) → minimal CIDRs, then merged per country;
+  IPv6 prefixes as given, contained ones dropped. Full parse of all five files ~0.4 s
+  (RU ≈ 8.7k v4 prefixes, US ≈ 30k).
+- Cache: `/var/lib/vpn-protector/geoip/` (`--state-dir`), one file per source +
+  `meta.json`. A source that fails keeps its last good copy; the others are updated.
+- Schedule: nothing is downloaded while no enabled rule uses a country. Otherwise
+  immediately if a source has no data, then when the oldest source is
+  `geoip.refresh_hours` old (default 168). After a failed attempt, retry no sooner than
+  1 h later. `RefreshGeoIP` / `vpn-protectorctl geoip refresh` forces a download.
+- Firewall: the prefixes of countries in rules go into the same interval sets as CIDR
+  rules (`net_direct*`, `net_vpn*`); precedence is unchanged (a `vpn` CIDR or domain inside
+  a `direct` country stays VPN). Countries without data match nothing until the data
+  arrives, and `status` reports them.
 
 ## 8. D-Bus API (`org.local.VpnProtector`)
 
@@ -255,8 +269,9 @@ Implementation notes (M4):
   the previous config is re-applied. The event log records who made the change
   (`GetConnectionUnixUser`).
 - Errors: `org.local.VpnProtector.Error.InvalidArgument` (bad request),
-  `.Failed` (applying failed), `.NotImplemented` (`ListProcesses` until M6,
-  `RefreshGeoIP` until M5).
+  `.Failed` (applying failed), `.NotImplemented` (`ListProcesses` until M6).
+- `RefreshGeoIP` only starts the download (it can take minutes); progress and results
+  arrive as events and `StatusChanged`.
 - Events: info and above, ring of 1000, IDs restart at 1 when the daemon restarts (clients
   watch `NameOwnerChanged`). `StatusChanged` fires on network state and config changes,
   not on DNS counter changes (poll `GetStatus` for those).
@@ -296,7 +311,7 @@ cgroup.procs + /proc/sys writes, reading other users' `/proc/PID/exe`).
 3. ✅ **M2** Routing + nftables (marking, masquerade, guard) + integration tests.
 4. ✅ **M3** DNS proxy (DoH/DoT/plain) + resolved integration/guard.
 5. ✅ **M4** D-Bus API + `vpn-protectorctl`.
-6. **M5** GeoIP.
+6. 🧪 **M5** GeoIP.
 7. **M6** App watcher + cgroup placement (app direct / VPN-only).
 8. **M7** Qt6 tray app.
 9. **M8** .deb packaging, docs (README, troubleshooting, browser DoH note).

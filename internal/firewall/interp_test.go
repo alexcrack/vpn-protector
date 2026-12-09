@@ -367,3 +367,32 @@ func TestSpecFrom(t *testing.T) {
 		t.Fatalf("spec = %+v", s)
 	}
 }
+
+func TestAddCountries(t *testing.T) {
+	c := config.Default()
+	c.Rules = []config.Rule{
+		{Type: config.RuleCountry, Value: "BY", Action: config.ActionDirect, Enabled: true},
+		{Type: config.RuleCountry, Value: "XX", Action: config.ActionVPN, Enabled: true},
+		{Type: config.RuleCountry, Value: "DE", Action: config.ActionVPN, Enabled: true},
+		{Type: config.RuleCIDR, Value: "198.18.0.0/15", Action: config.ActionVPN, Enabled: true},
+	}
+	if err := c.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	rs := rules.Compile(c)
+	s := SpecFrom(c, rs)
+	data := map[string][2][]netip.Prefix{
+		"BY": {{netip.MustParsePrefix("178.120.0.0/15")}, {netip.MustParsePrefix("2a00:1760::/29")}},
+		"DE": {{netip.MustParsePrefix("5.1.0.0/16")}, nil},
+	}
+	missing := s.AddCountries(rs, func(cc string) ([]netip.Prefix, []netip.Prefix, bool) {
+		d, ok := data[cc]
+		return d[0], d[1], ok
+	})
+	if fmt.Sprint(missing) != "[XX]" {
+		t.Errorf("missing %v", missing)
+	}
+	if fmt.Sprint(s.NetDirect) != "[178.120.0.0/15 2a00:1760::/29]" || fmt.Sprint(s.NetVPN) != "[198.18.0.0/15 5.1.0.0/16]" {
+		t.Errorf("direct %v vpn %v", s.NetDirect, s.NetVPN)
+	}
+}
