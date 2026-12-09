@@ -21,6 +21,7 @@ import (
 	"vpn-protector/internal/buildinfo"
 	"vpn-protector/internal/config"
 	"vpn-protector/internal/daemon"
+	"vpn-protector/internal/events"
 	"vpn-protector/internal/firewall"
 	"vpn-protector/internal/netwatch"
 	"vpn-protector/internal/rules"
@@ -42,6 +43,7 @@ type options struct {
 	dumpSnapshot bool
 	ruleset      bool
 	logLevel     string
+	noDBus       bool
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -58,6 +60,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&o.dumpSnapshot, "dump-snapshot", false, "with --dry-run: print the raw snapshot (links, routes, NM) as JSON, for bug reports")
 	fs.BoolVar(&o.ruleset, "ruleset", false, "with --dry-run: print the nftables ruleset that would be installed")
 	fs.StringVar(&o.logLevel, "log-level", "info", "debug, info, warn or error")
+	fs.BoolVar(&o.noDBus, "no-dbus", false, "do not serve the D-Bus API (development; no single-instance guard)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -71,7 +74,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "invalid --log-level %q\n", o.logLevel)
 		return 2
 	}
-	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
+	// Info and above also go to the event history (GetEvents, live log).
+	ev := events.New(1000)
+	log := slog.New(ev.Handler(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}), slog.LevelInfo))
 
 	switch {
 	case o.version:
@@ -109,7 +114,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	log.Info("starting", "version", buildinfo.String(), "config", o.cfgPath)
-	if err := daemon.New(o.cfgPath, log).Run(ctx); err != nil {
+	if err := daemon.New(o.cfgPath, log, ev, !o.noDBus).Run(ctx); err != nil {
 		log.Error("exiting", "err", err)
 		return 1
 	}

@@ -235,7 +235,21 @@ JSON payloads (strings) for forward compatibility.
 | `RefreshGeoIP` | `()` | |
 | signals | `StatusChanged(s)`, `Event(s)`, `ConfigChanged()` | |
 
-Access: any user (D-Bus policy `context="default"` allows send); ownership root only.
+Access: any user (D-Bus policy `context="default"` allows send to our interface,
+Introspectable and Peer only); ownership root only (`dist/dbus/org.local.VpnProtector.conf`).
+
+Implementation notes (M4):
+- The daemon claims the bus name (`DoNotQueue`) **before** touching the system: the
+  claim is the single-instance guard. `--no-dbus` skips it for development.
+- Config mutations: clone → change → validate → apply → save atomically; if saving fails,
+  the previous config is re-applied. The event log records who made the change
+  (`GetConnectionUnixUser`).
+- Errors: `org.local.VpnProtector.Error.InvalidArgument` (bad request),
+  `.Failed` (applying failed), `.NotImplemented` (`ListProcesses` until M6,
+  `RefreshGeoIP` until M5).
+- Events: info and above, ring of 1000, IDs restart at 1 when the daemon restarts (clients
+  watch `NameOwnerChanged`). `StatusChanged` fires on network state and config changes,
+  not on DNS counter changes (poll `GetStatus` for those).
 
 Config: `/etc/vpn-protector/config.json` (atomic writes). State: `/var/lib/vpn-protector/`.
 
@@ -271,7 +285,7 @@ cgroup.procs + /proc/sys writes, reading other users' `/proc/PID/exe`).
 2. ✅ **M1** VPN/uplink detection + netwatch, `--dry-run` status on the real machine.
 3. ✅ **M2** Routing + nftables (marking, masquerade, guard) + integration tests.
 4. ✅ **M3** DNS proxy (DoH/DoT/plain) + resolved integration/guard.
-5. **M4** D-Bus API + `vpn-protectorctl`.
+5. 🧪 **M4** D-Bus API + `vpn-protectorctl`.
 6. **M5** GeoIP.
 7. **M6** App watcher + cgroup placement (app direct / VPN-only).
 8. **M7** Qt6 tray app.

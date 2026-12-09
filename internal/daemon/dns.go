@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"vpn-protector/internal/api"
 	"vpn-protector/internal/config"
 	"vpn-protector/internal/dnsproxy"
 	"vpn-protector/internal/learn"
@@ -165,6 +166,17 @@ func (s *dnsStack) closePools(ps ...*dnsproxy.Pool) {
 		if p != nil {
 			p.Close()
 		}
+	}
+}
+
+func (s *dnsStack) status(c *config.Config) api.DNSStatus {
+	st := s.proxy.Stats()
+	d, v := s.learner.Counts()
+	return api.DNSStatus{
+		Listen: s.listen, Resolved: s.resolvedOK, Guard: c.DNS.Guard,
+		Upstreams: append([]string{}, c.DNS.Upstreams...),
+		Queries:   st.Queries, Failures: st.Failures, LastQuery: st.LastQuery,
+		LearnedDirect: d, LearnedVPN: v,
 	}
 }
 
