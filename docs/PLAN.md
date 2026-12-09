@@ -201,17 +201,27 @@ Changes: rtnetlink link/addr/route subscriptions (all tables) + NM signals, debo
   and a `vpn` name (CDN frontends) is treated as `vpn`. Moves between sets remove before
   adding (never in both). Inherent limit of DNS-based routing: an unlisted name sharing an
   IP with a `direct` name follows that IP.
-- systemd-resolved integration (`internal/resolved`, D-Bus only):
-  - writes `/run/systemd/resolved.conf.d/50-vpn-protector.conf` (`DNS=127.0.0.1:5300`,
-    `Domains=~.`), `ReloadUnit(systemd-resolved)`, then waits until resolve1 `DNSEx` lists the
-    proxy as a global server;
+- systemd-resolved integration (`internal/resolved`, rtnetlink + D-Bus only):
+  - a dummy link `vpnprot0` with `192.0.0.8/32` (RFC 7600 "IPv4 dummy address"), scope
+    *site* (resolved needs a non-link-scope address to use a link for DNS; the kernel
+    never picks a site-scope address as source for Internet traffic), `noprefixroute`,
+    marked unmanaged in NetworkManager. The proxy listens on `192.0.0.8:<port>` as well as
+    `dns.listen`; `192.0.0.8` is in the built-in never-touch set;
+  - over D-Bus: `SetLinkDNSEx` (192.0.0.8:port), `SetLinkDomains` (`~.`),
+    `SetLinkDefaultRoute`, LLMNR/mDNS/DoT off; started when resolved's `ScopesMask` shows a
+    DNS scope on the link. Re-asserted on every network event if someone changed it
+    (only when different: writing flushes resolved's cache);
   - guard: links carrying the route-only `~.` (on the dev machine: `outline0`, set by the
-    NM Outline plugin) tie with the global `~.` and resolved would query both. The guard
-    removes `~.` via `SetLinkDomains` on every network event and restores the original
-    domains on stop (unless someone changed them meanwhile);
-  - start order: proxy listening → resolved pointed at it; stop order: guard restore →
-    drop-in removed + reload → proxy stopped. **Crash** leaves the drop-in → fail closed;
-    `Restart=always`, `RestartSec=1`. `/run` is cleared on reboot.
+    NM Outline plugin) tie with ours and resolved would query both. The guard removes `~.`
+    via `SetLinkDomains` on every network event and restores the original domains on stop
+    (unless someone changed them meanwhile);
+  - start order: link → proxy listening → resolved configured; stop order: guard restore
+    → link deleted (resolved forgets its settings) → proxy stopped. **Crash** leaves the link
+    with nothing listening → fail closed; `Restart=always`, `RestartSec=1`; the next start
+    recreates the link. Reboot removes it;
+  - *rejected:* a `/run/systemd/resolved.conf.d` drop-in. systemd-resolved 259 keeps global
+    `Domains=` across reloads even after the file is removed or the list is explicitly
+    reset (verified live), so it could not be undone without restarting resolved.
 
 ## 7. GeoIP
 - Source: RIR delegated-extended stats (RIPE NCC, ARIN, APNIC, LACNIC, AFRINIC) + `.md5`

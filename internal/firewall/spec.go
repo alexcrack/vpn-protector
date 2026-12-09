@@ -36,12 +36,13 @@ type Spec struct {
 }
 
 // BuiltinLAN are destinations that are never rerouted: loopback, private,
-// CGNAT (Tailscale), link-local, multicast, broadcast, ULA.
+// CGNAT (Tailscale), link-local, multicast, broadcast, ULA, and the DNS
+// proxy's dummy address (192.0.0.8, internal/resolved).
 var BuiltinLAN = func() []netip.Prefix {
 	var out []netip.Prefix
 	for _, s := range []string{
 		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
-		"172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
+		"172.16.0.0/12", "192.0.0.8/32", "192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
 		"::1/128", "fc00::/7", "fe80::/10", "ff00::/8",
 	} {
 		out = append(out, netip.MustParsePrefix(s))

@@ -96,7 +96,7 @@ service:
 ./bin/vpn-protectorctl status
 ./bin/vpn-protectorctl add domain ipinfo.io direct --comment "test"
 ./bin/vpn-protectorctl log -f &          # live events
-resolvectl status | head -5              # Global: 127.0.0.1:5300, Domains ~.
+resolvectl status vpnprot0               # DNS server 192.0.0.8:5300, domain ~.
 curl -s https://ipinfo.io/ip; echo       # your ISP address (direct)
 curl -s https://api.ipify.org; echo      # the VPN exit address
 sudo nft list set inet vpn_protector dst_direct4   # learned addresses
@@ -106,18 +106,27 @@ sudo nft list table inet vpn_protector             # whole ruleset
 Browsers with built-in "Secure DNS" (DoH) bypass the system resolver. Turn it off,
 otherwise domain rules don't apply to them.
 
-Changes made with `vpn-protectorctl` are validated, applied, then saved to the config
-file in canonical form (if saving fails, the change is undone). `SIGHUP` re-reads a
-hand-edited file. Either way, already learned addresses are reclassified immediately. If the daemon was killed with `SIGKILL`, it cleans up the leftovers on
-its next start. Until then DNS stays pointed at the dead proxy: this is fail-closed by
-design, and under systemd the daemon restarts within a second. Manual cleanup:
+The daemon hooks into systemd-resolved through a dummy interface, `vpnprot0`
+(192.0.0.8). resolved uses it as the DNS server for everything (`~.`), the way VPN
+clients set up DNS. Changes made with `vpn-protectorctl` are validated, applied, then
+saved to the config file in canonical form (if saving fails, the change is undone).
+`SIGHUP` re-reads a hand-edited file. Either way, already learned addresses are
+reclassified immediately.
+
+If the daemon was killed with `SIGKILL`, it cleans up the leftovers on its next start.
+Until then DNS points at the dead proxy: this is fail-closed by design, and under
+systemd the daemon restarts within a second. Manual cleanup:
 
 ```sh
-sudo rm /run/systemd/resolved.conf.d/50-vpn-protector.conf && sudo systemctl reload systemd-resolved
+sudo ip link del vpnprot0                 # resolved forgets the DNS settings with it
 sudo nft delete table inet vpn_protector
 sudo ip rule flush protocol 186; sudo ip -6 rule flush protocol 186
 sudo ip route flush table 100;   sudo ip -6 route flush table 100
 ```
+
+If you ran a version before the dummy link, its `/run/systemd/resolved.conf.d` drop-in
+is removed on the next start. Its global `~.` domain stays until
+`sudo systemctl restart systemd-resolved`.
 
 ## Configuration
 
@@ -169,7 +178,7 @@ internal/firewall      nftables table: classification, guard, masquerade (+ inte
 internal/routing       policy rules, table 100, rp_filter
 internal/dnsproxy      DNS proxy, DoH/DoT/plain upstream pools
 internal/learn         DNS-learned addresses: lifetime, reclassification
-internal/resolved      systemd-resolved drop-in, reload, "~." guard
+internal/resolved      systemd-resolved: proxy link (vpnprot0), "~." guard
 internal/events        event history (GetEvents, live log)
 internal/api           D-Bus API: names, payloads, server, client
 internal/daemon        wiring: apply, watch, reload, D-Bus backend, cleanup

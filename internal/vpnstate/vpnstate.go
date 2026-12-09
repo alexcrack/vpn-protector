@@ -91,7 +91,8 @@ type Params struct {
 }
 
 func ParamsFrom(c *config.Config) Params {
-	return Params{VPNInterfaces: c.VPNInterfaces, IgnoreInterfaces: c.IgnoreInterfaces}
+	ignore := append(slices.Clone(c.IgnoreInterfaces), config.DNSLinkName)
+	return Params{VPNInterfaces: c.VPNInterfaces, IgnoreInterfaces: ignore}
 }
 
 // State is the derived status, published to clients.

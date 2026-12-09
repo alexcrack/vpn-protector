@@ -14,6 +14,7 @@ import (
 	"vpn-protector/internal/config"
 	"vpn-protector/internal/dnsproxy"
 	"vpn-protector/internal/learn"
+	"vpn-protector/internal/netwatch"
 	"vpn-protector/internal/resolved"
 	"vpn-protector/internal/rules"
 	"vpn-protector/internal/vpnstate"
@@ -55,33 +56,61 @@ func buildPools(c *config.Config) (normal, direct *dnsproxy.Pool, err error) {
 	return normal, direct, nil
 }
 
-// startDNS starts the proxy, then points resolved at it. A resolved failure
-// is logged, not fatal: routing by CIDR/app still works without it.
-func startDNS(ctx context.Context, c *config.Config, sink learn.Sink, log *slog.Logger) (*dnsStack, error) {
+// startDNS creates the dummy link, starts the proxy on it and points
+// resolved at it. A resolved failure is logged, not fatal: CIDR and app
+// rules still work without it, and onState keeps retrying.
+func startDNS(ctx context.Context, c *config.Config, sink learn.Sink, nm *netwatch.NMClient, log *slog.Logger) (*dnsStack, error) {
+	listen, err := netip.ParseAddrPort(c.DNS.Listen)
+	if err != nil {
+		return nil, err
+	}
 	s := &dnsStack{
 		log:     log,
 		learner: learn.New(sink, time.Duration(c.Routing.IPTTLSeconds)*time.Second, log),
 		listen:  c.DNS.Listen,
+		res:     resolved.New(listen.Port(), log),
 	}
-	var err error
+	if err := s.res.RemoveLegacyDropIn(ctx); err != nil {
+		log.Warn("removing old resolved drop-in", "err", err)
+	}
+	linkOK := true
+	if err := s.res.CreateLink(); err != nil {
+		log.Error("could not create the DNS proxy link; domain rules are inactive", "err", err)
+		linkOK = false
+	} else if nm != nil {
+		if err := nm.SetUnmanaged(ctx, config.DNSLinkName); err != nil {
+			log.Debug("marking the DNS link unmanaged in NetworkManager", "err", err)
+		}
+	}
+
 	if s.normal, s.direct, err = buildPools(c); err != nil {
+		s.res.RemoveLink()
 		return nil, err
 	}
 	s.poolKey = poolKey(c)
 	s.proxy = dnsproxy.New(log, s.settings(c), func(_ context.Context, l dnsproxy.Learned) error {
 		return s.learner.Learn(l.Name, l.Verdict, l.Addrs, l.TTL)
 	})
-	if err := s.proxy.Start(c.DNS.Listen); err != nil {
-		s.closePools(s.normal, s.direct)
-		return nil, err
+	addrs := []string{c.DNS.Listen}
+	if linkOK {
+		addrs = append(addrs, s.res.Server().String())
+	}
+	for _, a := range addrs {
+		if err := s.proxy.Start(a); err != nil {
+			_ = s.proxy.Shutdown(ctx)
+			s.closePools(s.normal, s.direct)
+			s.res.RemoveLink()
+			return nil, err
+		}
 	}
 	go s.learner.Run(ctx, time.Minute)
 
-	s.res = resolved.New(netip.MustParseAddrPort(c.DNS.Listen), log)
-	if err := s.res.Install(ctx); err != nil {
-		log.Error("could not point systemd-resolved at the DNS proxy; domain rules are inactive", "err", err)
-	} else {
-		s.resolvedOK = true
+	if linkOK {
+		if err := s.res.Configure(ctx); err != nil {
+			log.Error("could not point systemd-resolved at the DNS proxy; domain rules are inactive", "err", err)
+		} else {
+			s.resolvedOK = true
+		}
 	}
 	return s, nil
 }
@@ -132,8 +161,20 @@ func (s *dnsStack) onState(ctx context.Context, c *config.Config, snap vpnstate.
 		}
 		s.egress = eg
 	}
-	if !s.resolvedOK {
-		return
+	if s.res.Ifindex() == 0 {
+		return // no link: nothing to keep in place
+	}
+	// Undo foreign changes to our link (and retry a failed Configure).
+	if err := s.res.Reassert(ctx); err != nil {
+		s.log.Warn("DNS proxy link", "err", err)
+	}
+	if ok := s.res.Active(ctx); ok != s.resolvedOK {
+		s.resolvedOK = ok
+		if ok {
+			s.log.Info("systemd-resolved uses the DNS proxy again")
+		} else {
+			s.log.Error("systemd-resolved stopped using the DNS proxy; domain rules are inactive")
+		}
 	}
 	if c.DNS.Guard {
 		var idx []int
@@ -151,19 +192,19 @@ func (s *dnsStack) onState(ctx context.Context, c *config.Config, snap vpnstate.
 	}
 }
 
-// stop undoes everything in reverse order: resolved first (so it stops
-// sending queries), then the proxy.
+// stop undoes everything in reverse order: link domains restored, the
+// proxy link deleted (resolved forgets its settings with it), then the
+// proxy stopped.
 func (s *dnsStack) stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	// Always undo: the drop-in exists even when verifying it failed.
-	errs := []error{s.res.RestoreGuard(ctx), s.res.Uninstall(ctx)}
+	errs := []error{s.res.RestoreGuard(ctx), s.res.RemoveLink()}
 	s.res.Close()
 	errs = append(errs, s.proxy.Shutdown(ctx))
 	s.closePools(s.normal, s.direct)
 	err := errors.Join(errs...)
 	if err == nil {
-		s.log.Info("DNS restored: resolved drop-in removed, link domains restored, proxy stopped")
+		s.log.Info("DNS restored: link domains restored, proxy link removed, proxy stopped")
 	}
 	return err
 }

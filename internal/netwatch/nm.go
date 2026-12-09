@@ -157,6 +157,30 @@ func (c *NMClient) watchOnce(ctx context.Context, trigger func()) error {
 	}
 }
 
+// SetUnmanaged tells NetworkManager to leave the interface alone (it would
+// otherwise treat our dummy link as an external connection and may push its
+// own DNS settings for it). Best effort: retries while NM discovers the
+// device.
+func (c *NMClient) SetUnmanaged(ctx context.Context, iface string) error {
+	conn, err := c.connect()
+	if err != nil {
+		return err
+	}
+	var dev dbus.ObjectPath
+	for i := 0; ; i++ {
+		err = conn.Object(nmBus, nmPath).CallWithContext(ctx, nmIface+".GetDeviceByIpIface", 0, iface).Store(&dev)
+		if err == nil || i == 20 || ctx.Err() != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err != nil {
+		return err
+	}
+	return conn.Object(nmBus, dev).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Set", 0,
+		nmIface+".Device", "Managed", dbus.MakeVariant(false)).Err
+}
+
 func getAll(ctx context.Context, conn *dbus.Conn, path dbus.ObjectPath, iface string) (map[string]dbus.Variant, error) {
 	var out map[string]dbus.Variant
 	err := conn.Object(nmBus, path).CallWithContext(ctx, propsIface+".GetAll", 0, iface).Store(&out)
