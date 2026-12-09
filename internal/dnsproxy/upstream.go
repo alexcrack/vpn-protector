@@ -24,6 +24,8 @@ import (
 type Upstream interface {
 	Exchange(ctx context.Context, m *dns.Msg) (*dns.Msg, error)
 	String() string
+	// CloseIdle drops pooled connections (after a route change).
+	CloseIdle()
 	Close()
 }
 
@@ -110,7 +112,8 @@ func (p *plainUpstream) String() string {
 	return "udp://" + p.addr
 }
 
-func (p *plainUpstream) Close() {}
+func (p *plainUpstream) Close()     {}
+func (p *plainUpstream) CloseIdle() {}
 
 func (p *plainUpstream) Exchange(ctx context.Context, m *dns.Msg) (*dns.Msg, error) {
 	if p.tls {
@@ -134,8 +137,28 @@ type dohUpstream struct {
 
 func (d *dohUpstream) String() string { return d.url }
 func (d *dohUpstream) Close()         { d.tr.CloseIdleConnections() }
+func (d *dohUpstream) CloseIdle()     { d.tr.CloseIdleConnections() }
 
+// Exchange retries once on a fresh connection when the pooled one fails
+// (reset after a route change, server-side idle close).
 func (d *dohUpstream) Exchange(ctx context.Context, m *dns.Msg) (*dns.Msg, error) {
+	r, err := d.exchange(ctx, m)
+	var he *httpStatusError
+	if err != nil && ctx.Err() == nil && !errors.As(err, &he) {
+		d.tr.CloseIdleConnections()
+		r, err = d.exchange(ctx, m)
+	}
+	return r, err
+}
+
+type httpStatusError struct {
+	url  string
+	code int
+}
+
+func (e *httpStatusError) Error() string { return fmt.Sprintf("DoH %s: HTTP %d", e.url, e.code) }
+
+func (d *dohUpstream) exchange(ctx context.Context, m *dns.Msg) (*dns.Msg, error) {
 	q := m.Copy()
 	q.Id = 0 // RFC 8484 §4.1: improves HTTP cacheability
 	wire, err := q.Pack()
@@ -158,7 +181,7 @@ func (d *dohUpstream) Exchange(ctx context.Context, m *dns.Msg) (*dns.Msg, error
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("DoH %s: HTTP %d", d.url, resp.StatusCode)
+		return nil, &httpStatusError{d.url, resp.StatusCode}
 	}
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/dns-message") {
 		return nil, fmt.Errorf("DoH %s: unexpected content type %q", d.url, ct)
@@ -192,6 +215,12 @@ func NewPool(specs []string, o UpstreamOptions) (*Pool, error) {
 		return nil, errors.New("no upstreams")
 	}
 	return p, nil
+}
+
+func (p *Pool) CloseIdle() {
+	for _, u := range p.ups {
+		u.CloseIdle()
+	}
 }
 
 func (p *Pool) Close() {

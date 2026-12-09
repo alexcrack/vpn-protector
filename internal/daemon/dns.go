@@ -31,6 +31,7 @@ type dnsStack struct {
 	normal, direct *dnsproxy.Pool
 	stripAAAA      bool
 	resolvedOK     bool
+	egress         string // last egress, to drop stale upstream connections
 }
 
 func poolKey(c *config.Config) string {
@@ -123,6 +124,14 @@ func (s *dnsStack) onState(ctx context.Context, c *config.Config, snap vpnstate.
 		s.proxy.Update(s.settings(c))
 		s.log.Info("AAAA answers of direct domains", "stripped", strip)
 	}
+	// Pooled upstream connections (DoH keeps them open) follow the route
+	// they were opened on; after VPN/uplink changes they hang or get reset.
+	if eg := egressKey(st); eg != s.egress {
+		if s.egress != "" {
+			s.closeIdle()
+		}
+		s.egress = eg
+	}
 	if !s.resolvedOK {
 		return
 	}
@@ -147,10 +156,8 @@ func (s *dnsStack) onState(ctx context.Context, c *config.Config, snap vpnstate.
 func (s *dnsStack) stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	var errs []error
-	if s.resolvedOK {
-		errs = append(errs, s.res.RestoreGuard(ctx), s.res.Uninstall(ctx))
-	}
+	// Always undo: the drop-in exists even when verifying it failed.
+	errs := []error{s.res.RestoreGuard(ctx), s.res.Uninstall(ctx)}
 	s.res.Close()
 	errs = append(errs, s.proxy.Shutdown(ctx))
 	s.closePools(s.normal, s.direct)
@@ -159,6 +166,29 @@ func (s *dnsStack) stop() error {
 		s.log.Info("DNS restored: resolved drop-in removed, link domains restored, proxy stopped")
 	}
 	return err
+}
+
+func egressKey(st vpnstate.State) string {
+	k := fmt.Sprint(st.VPNActive)
+	for _, e := range []*vpnstate.Egress{st.Egress4, st.Egress6} {
+		if e != nil {
+			k += "|" + e.Name
+		}
+	}
+	for _, u := range []*vpnstate.Uplink{st.Uplink4, st.Uplink6} {
+		if u != nil {
+			k += "|" + u.Name + "@" + u.Gateway.String()
+		}
+	}
+	return k
+}
+
+func (s *dnsStack) closeIdle() {
+	for _, p := range []*dnsproxy.Pool{s.normal, s.direct} {
+		if p != nil {
+			p.CloseIdle()
+		}
+	}
 }
 
 func (s *dnsStack) closePools(ps ...*dnsproxy.Pool) {
