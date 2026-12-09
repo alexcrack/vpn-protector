@@ -5,7 +5,7 @@ LDFLAGS  := -s -w -X vpn-protector/internal/buildinfo.Version=$(VERSION)
 GOFLAGS  := -trimpath
 CMDS     := vpn-protectord vpn-protectorctl
 
-.PHONY: all build test test-race test-integration vet fmt fmt-check check clean
+.PHONY: all build test test-race test-integration vet fmt fmt-check check clean install-dbus-policy uninstall-dbus-policy
 
 all: check build
 
@@ -42,3 +42,15 @@ check: fmt-check vet test
 
 clean:
 	rm -rf $(BIN)
+
+# Development: lets the daemon own org.local.VpnProtector on the system bus
+# (the .deb installs the same file to /usr/share/dbus-1/system.d).
+DBUS_POLICY := /etc/dbus-1/system.d/org.local.VpnProtector.conf
+
+install-dbus-policy:
+	sudo install -D -m 0644 dist/dbus/org.local.VpnProtector.conf $(DBUS_POLICY)
+	sudo systemctl reload dbus
+
+uninstall-dbus-policy:
+	sudo rm -f $(DBUS_POLICY)
+	sudo systemctl reload dbus

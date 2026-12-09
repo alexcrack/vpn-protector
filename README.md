@@ -6,9 +6,10 @@ Tailscale exit nodes). It never handles VPN keys or configs. It only decides, in
 kernel, which traffic leaves through the VPN and which leaves through the physical
 gateway.
 
-> **Status: pre-alpha (milestone M3).** The daemon detects VPN and uplink state, runs
-> the DNS proxy, and enforces domain and CIDR rules and modes in the kernel (nftables +
-> policy routing). App and country rules arrive in M5–M6; there is no UI or CLI yet.
+> **Status: pre-alpha (milestone M4).** The daemon detects VPN and uplink state, runs
+> the DNS proxy, enforces domain and CIDR rules and modes in the kernel (nftables +
+> policy routing), and is controlled with `vpn-protectorctl` over D-Bus. Country and app
+> rules arrive in M5–M6, the tray app in M7.
 > See [docs/PLAN.md](docs/PLAN.md).
 
 ## Features (planned)
@@ -78,18 +79,23 @@ make test-integration RUN=TestAppRules
 ### Running the daemon (manual test)
 
 The daemon takes over system DNS while it runs: it points systemd-resolved at its
-proxy. Ctrl-C restores everything. Example: send `ipinfo.io` directly and compare it
-with a VPN-routed IP echo service.
+proxy. Ctrl-C restores everything. The D-Bus API needs the bus policy installed once
+(`make uninstall-dbus-policy` removes it). Without the policy, run the daemon with
+`--no-dbus` instead.
 
 ```sh
+make install-dbus-policy
 ./bin/vpn-protectord --print-default-config > /tmp/vp.json
-# add to "rules": {"type":"domain","value":"ipinfo.io","action":"direct","enabled":true}
 sudo ./bin/vpn-protectord --config /tmp/vp.json --log-level debug
 ```
 
-In another terminal:
+In another terminal, send `ipinfo.io` directly and compare it with a VPN-routed IP echo
+service:
 
 ```sh
+./bin/vpn-protectorctl status
+./bin/vpn-protectorctl add domain ipinfo.io direct --comment "test"
+./bin/vpn-protectorctl log -f &          # live events
 resolvectl status | head -5              # Global: 127.0.0.1:5300, Domains ~.
 curl -s https://ipinfo.io/ip; echo       # your ISP address (direct)
 curl -s https://api.ipify.org; echo      # the VPN exit address
@@ -100,8 +106,9 @@ sudo nft list table inet vpn_protector             # whole ruleset
 Browsers with built-in "Secure DNS" (DoH) bypass the system resolver. Turn it off,
 otherwise domain rules don't apply to them.
 
-`SIGHUP` reloads the config, and already learned addresses are reclassified
-immediately. If the daemon was killed with `SIGKILL`, it cleans up the leftovers on
+Changes made with `vpn-protectorctl` are validated, applied, then saved to the config
+file in canonical form (if saving fails, the change is undone). `SIGHUP` re-reads a
+hand-edited file. Either way, already learned addresses are reclassified immediately. If the daemon was killed with `SIGKILL`, it cleans up the leftovers on
 its next start. Until then DNS stays pointed at the dead proxy: this is fail-closed by
 design, and under systemd the daemon restarts within a second. Manual cleanup:
 
@@ -163,7 +170,10 @@ internal/routing       policy rules, table 100, rp_filter
 internal/dnsproxy      DNS proxy, DoH/DoT/plain upstream pools
 internal/learn         DNS-learned addresses: lifetime, reclassification
 internal/resolved      systemd-resolved drop-in, reload, "~." guard
-internal/daemon        wiring: apply, watch, reload (SIGHUP), cleanup
+internal/events        event history (GetEvents, live log)
+internal/api           D-Bus API: names, payloads, server, client
+internal/daemon        wiring: apply, watch, reload, D-Bus backend, cleanup
+dist/dbus              system bus policy
 test/integration       root-only tests in network namespaces
 internal/buildinfo     version stamping
 docs/PLAN.md           design and milestones

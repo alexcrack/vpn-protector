@@ -1,6 +1,6 @@
 // Package daemon wires the components together: it applies the firewall
-// ruleset, keeps policy routing in sync with the network state and cleans up
-// on exit.
+// ruleset, keeps policy routing and DNS in sync with the network state,
+// serves the D-Bus API and cleans up on exit.
 package daemon
 
 import (
@@ -15,10 +15,15 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
+	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 
+	"vpn-protector/internal/api"
+	"vpn-protector/internal/buildinfo"
 	"vpn-protector/internal/config"
+	"vpn-protector/internal/events"
 	"vpn-protector/internal/firewall"
 	"vpn-protector/internal/netwatch"
 	"vpn-protector/internal/routing"
@@ -29,17 +34,24 @@ import (
 type Daemon struct {
 	log     *slog.Logger
 	cfgPath string
+	ev      *events.Log
+	useDBus bool
+	started time.Time
 
 	mu    sync.Mutex
 	cfg   *config.Config
 	fw    *firewall.Firewall
 	rt    *routing.Manager
 	dns   *dnsStack
+	srv   *api.Server // nil with --no-dbus
+	snap  *vpnstate.Snapshot
 	state *vpnstate.State
 }
 
-func New(cfgPath string, log *slog.Logger) *Daemon {
-	return &Daemon{cfgPath: cfgPath, log: log}
+// New creates a daemon. ev receives the log records (see events.Handler);
+// useDBus=false skips the bus (development without the policy installed).
+func New(cfgPath string, log *slog.Logger, ev *events.Log, useDBus bool) *Daemon {
+	return &Daemon{cfgPath: cfgPath, log: log, ev: ev, useDBus: useDBus}
 }
 
 func routingOptions(c *config.Config) routing.Options {
@@ -52,10 +64,25 @@ func routingOptions(c *config.Config) routing.Options {
 // Run applies the configuration and keeps it applied until ctx is done.
 // Everything it installed is removed before it returns.
 func (d *Daemon) Run(ctx context.Context) (err error) {
+	d.started = time.Now()
 	cfg, err := config.Load(d.cfgPath)
 	if err != nil {
 		return err
 	}
+
+	// Claim the bus name first: it is the single-instance guard (a second
+	// daemon would replace the first one's firewall table).
+	var conn *dbus.Conn
+	if d.useDBus {
+		if conn, err = dbus.ConnectSystemBus(); err != nil {
+			return fmt.Errorf("connecting to the system D-Bus: %w", err)
+		}
+		defer conn.Close() // releases the name; runs last
+		if err := api.Claim(conn); err != nil {
+			return err
+		}
+	}
+
 	fw, err := firewall.New()
 	if err != nil {
 		return err
@@ -95,6 +122,19 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 		}
 	}()
 
+	if conn != nil {
+		srv, err := api.Export(conn, d, d.log)
+		if err != nil {
+			return err
+		}
+		d.mu.Lock()
+		d.srv = srv
+		d.mu.Unlock()
+		d.ev.Subscribe(srv.EmitEvent)
+		defer d.ev.Subscribe(nil)
+		d.log.Info("D-Bus API ready", "name", api.BusName)
+	}
+
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
@@ -118,14 +158,26 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 	return nil
 }
 
-// Reload re-reads the config file and re-applies firewall and routing.
+// Reload re-reads the config file and applies it (SIGHUP).
 func (d *Daemon) Reload() error {
 	cfg, err := config.Load(d.cfgPath)
 	if err != nil {
 		return err
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	if err := d.applyConfigLocked(cfg); err != nil {
+		d.mu.Unlock()
+		return err
+	}
+	d.log.Info("configuration reloaded", "mode", cfg.Mode, "enabled", cfg.Enabled, "rules", len(cfg.Rules))
+	d.notifyConfigLocked()
+	d.mu.Unlock()
+	return nil
+}
+
+// applyConfigLocked makes cfg the active configuration. On error the
+// previous configuration stays active.
+func (d *Daemon) applyConfigLocked(cfg *config.Config) error {
 	old := d.cfg
 	d.cfg = cfg
 	if err := d.applyFirewall(); err != nil {
@@ -141,13 +193,84 @@ func (d *Daemon) Reload() error {
 		}
 		d.rt = routing.New(nil, nil, routingOptions(cfg), d.log)
 	}
-	if d.state != nil {
-		if err := d.applyRouting(*d.state); err != nil {
-			d.log.Error("routing update failed", "err", err)
-		}
+	// Interface patterns may have changed: re-analyze the last snapshot.
+	if d.snap != nil {
+		d.onSnapshotLocked(*d.snap)
 	}
-	d.log.Info("configuration reloaded", "mode", cfg.Mode, "enabled", cfg.Enabled, "rules", len(cfg.Rules))
 	return nil
+}
+
+func (d *Daemon) notifyConfigLocked() {
+	if d.srv != nil {
+		d.srv.EmitConfigChanged()
+		d.srv.EmitStatus(d.statusLocked())
+	}
+}
+
+// Update implements api.Backend: validate, apply, persist. If the file
+// cannot be written the change is reverted, so the running state never
+// differs from what a restart would load.
+func (d *Daemon) Update(who, what string, fn func(*config.Config) error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	nc := d.cfg.Clone()
+	if err := fn(nc); err != nil {
+		return err
+	}
+	if err := nc.Normalize(); err != nil {
+		return fmt.Errorf("%w: %v", api.ErrInvalid, err)
+	}
+	if reflect.DeepEqual(nc, d.cfg) {
+		return nil
+	}
+	old := d.cfg
+	if err := d.applyConfigLocked(nc); err != nil {
+		return fmt.Errorf("applying the change: %w", err)
+	}
+	if err := nc.Save(d.cfgPath); err != nil {
+		if rerr := d.applyConfigLocked(old); rerr != nil {
+			d.log.Error("reverting configuration failed", "err", rerr)
+		}
+		return fmt.Errorf("saving %s: %w (change reverted)", d.cfgPath, err)
+	}
+	d.log.Info("configuration changed", "by", who, "change", what)
+	d.notifyConfigLocked()
+	return nil
+}
+
+// Config implements api.Backend.
+func (d *Daemon) Config() *config.Config {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.cfg.Clone()
+}
+
+// Events implements api.Backend.
+func (d *Daemon) Events(since uint64) []events.Event { return d.ev.Since(since) }
+
+// Status implements api.Backend.
+func (d *Daemon) Status() api.Status {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.statusLocked()
+}
+
+func (d *Daemon) statusLocked() api.Status {
+	st := api.Status{
+		Version: buildinfo.String(), Started: d.started,
+		Enabled: d.cfg.Enabled, Mode: string(d.cfg.Mode), Rules: len(d.cfg.Rules),
+		Network: d.state, DNS: d.dns.status(d.cfg), Problems: []string{},
+	}
+	if !st.DNS.Resolved {
+		st.Problems = append(st.Problems, "systemd-resolved does not use the DNS proxy: domain rules are inactive")
+	}
+	if d.state != nil && d.state.Uplink4 == nil && d.state.Uplink6 == nil {
+		st.Problems = append(st.Problems, "no physical uplink: direct traffic cannot be routed")
+	}
+	if d.state != nil && !d.state.VPNActive && d.cfg.Enabled {
+		st.Problems = append(st.Problems, "VPN is not connected: traffic with VPN rules is blocked")
+	}
+	return st
 }
 
 func (d *Daemon) applyFirewall() error {
@@ -165,6 +288,15 @@ func (d *Daemon) applyRouting(st vpnstate.State) error {
 func (d *Daemon) onSnapshot(s vpnstate.Snapshot) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.onSnapshotLocked(s) && d.srv != nil {
+		d.srv.EmitStatus(d.statusLocked())
+	}
+}
+
+// onSnapshotLocked analyzes s, re-applies routing and the DNS guard, and
+// reports whether the network state changed.
+func (d *Daemon) onSnapshotLocked(s vpnstate.Snapshot) bool {
+	d.snap = &s
 	st := vpnstate.Analyze(s, vpnstate.ParamsFrom(d.cfg))
 	// Re-apply even if unchanged: cheap, and repairs rules/routes someone
 	// else removed (the 30 s resync also triggers this).
@@ -172,10 +304,12 @@ func (d *Daemon) onSnapshot(s vpnstate.Snapshot) {
 		d.log.Error("routing update failed", "err", err)
 	}
 	d.dns.onState(context.Background(), d.cfg, s, st)
-	if d.state == nil || !reflect.DeepEqual(*d.state, st) {
-		d.logChanges(d.state, st)
-		d.state = &st
+	if d.state != nil && reflect.DeepEqual(*d.state, st) {
+		return false
 	}
+	d.logChanges(d.state, st)
+	d.state = &st
+	return true
 }
 
 func (d *Daemon) logChanges(old *vpnstate.State, st vpnstate.State) {
@@ -206,13 +340,6 @@ func (d *Daemon) logChanges(old *vpnstate.State, st vpnstate.State) {
 			d.log.Warn(w)
 		}
 	}
-}
-
-// State returns the last observed network state (nil before the first one).
-func (d *Daemon) State() *vpnstate.State {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.state
 }
 
 // ErrNoPrivileges is returned when the daemon lacks CAP_NET_ADMIN.
