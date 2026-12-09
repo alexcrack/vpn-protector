@@ -6,8 +6,9 @@ Tailscale exit nodes). It never handles VPN keys or configs. It only decides, in
 kernel, which traffic leaves through the VPN and which leaves through the physical
 gateway.
 
-> **Status: pre-alpha (milestone M0).** Only the configuration model and the rule
-> engine exist so far. Nothing touches the network yet. See [docs/PLAN.md](docs/PLAN.md).
+> **Status: pre-alpha (milestone M1).** The configuration model, rule engine and
+> read-only network status detection exist. Nothing changes the network yet.
+> See [docs/PLAN.md](docs/PLAN.md).
 
 ## Features (planned)
 
@@ -48,12 +49,20 @@ make            # gofmt check, go vet, unit tests, build into ./bin
 make test-race  # unit tests with the race detector
 ```
 
-Useful daemon flags available now:
+Useful daemon flags available now (none of them need root or change anything):
 
 ```sh
 ./bin/vpn-protectord --print-default-config > config.json
 ./bin/vpn-protectord --config config.json --check-config
+
+./bin/vpn-protectord --dry-run                  # VPN / uplink / egress status
+./bin/vpn-protectord --dry-run --watch          # print again on every network change
+./bin/vpn-protectord --dry-run --json           # machine-readable status
+./bin/vpn-protectord --dry-run --dump-snapshot  # raw links/routes/NM state for bug reports
 ```
+
+`--dry-run` reads `/etc/vpn-protector/config.json` if it exists, and uses the
+defaults otherwise (`--config` points it elsewhere).
 
 Root-only integration tests (from M2) run in isolated network namespaces:
 
@@ -105,6 +114,8 @@ cmd/vpn-protectord     daemon
 cmd/vpn-protectorctl   CLI
 internal/config        config schema, validation, atomic persistence
 internal/rules         domain matcher, compiled rule set, precedence (Decide)
+internal/vpnstate      VPN / uplink / egress detection from a snapshot (pure logic)
+internal/netwatch      snapshot collection (rtnetlink, NetworkManager D-Bus), change watcher
 internal/buildinfo     version stamping
 docs/PLAN.md           design and milestones
 ```
