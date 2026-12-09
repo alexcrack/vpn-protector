@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
@@ -34,6 +35,20 @@ func TestStripCatchAll(t *testing.T) {
 	}
 	if out, changed := StripCatchAll(nil); changed || len(out) != 0 {
 		t.Fatal("nil input")
+	}
+}
+
+func TestResetDropIn(t *testing.T) {
+	if got := ResetDropIn(nil); got != "# vpn-protectord: restoring global domains\n[Resolve]\nDomains=\n" {
+		t.Fatalf("empty: %q", got)
+	}
+	got := ResetDropIn([]Domain{{"corp.example", false}, {"internal", true}})
+	if !strings.HasSuffix(got, "Domains=\nDomains=corp.example ~internal\n") {
+		t.Fatalf("with originals: %q", got)
+	}
+	ds := WithoutOurDomain([]Domain{{"a", false}, {".", true}, {".", true}})
+	if !slices.Equal(ds, []Domain{{"a", false}, {".", true}}) {
+		t.Fatalf("WithoutOurDomain: %v", ds)
 	}
 }
 
@@ -65,6 +80,11 @@ func TestLiveReadOnly(t *testing.T) {
 		t.Skipf("systemd-resolved not available: %v", err)
 	}
 	t.Logf("resolved uses proxy: %v", uses)
+	g, err := m.globalDomains(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("global domains: %v", fmtDomains(g))
 
 	ifs, err := net.Interfaces()
 	if err != nil {
