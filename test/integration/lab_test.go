@@ -184,11 +184,33 @@ func newLab(t *testing.T) *lab {
 	l.echoServer(l.isp, "isp", ispAddrs)
 	l.echoServer(l.vpn, "vpn", vpnAddrs)
 
+	l.warmUp()
+
 	// Strict reverse-path filtering, as on many distributions: replies to
 	// direct traffic only pass because routing.Manager loosens the uplink.
 	must(t, l.sys.Set("net/ipv4/conf/all/rp_filter", "1"))
 	must(t, l.sys.Set("net/ipv4/conf/eth0/rp_filter", "1"))
 	return l
+}
+
+// warmUp waits until every link answers on both families. Fresh veths
+// still run IPv6 link-local DAD / neighbour discovery, and a lost first
+// solicitation is retried only after 1 s, longer than a probe waits.
+// Probes go to the on-link gateways, which are never rerouted.
+func (l *lab) warmUp() {
+	for _, gw := range []netip.Addr{ispGw4, ispGw6, vpnGw4, vpnGw6} {
+		start := time.Now()
+		for attempt := 1; ; attempt++ {
+			r := l.send(gw)
+			if !r.Blocked {
+				l.t.Logf("warm-up: %s answered after %d attempt(s), %v", gw, attempt, time.Since(start).Round(time.Millisecond))
+				break
+			}
+			if time.Since(start) > 10*time.Second {
+				l.t.Fatalf("warm-up: %s unreachable: %s", gw, r)
+			}
+		}
+	}
 }
 
 func (l *lab) veth(name string, peerNS netns.NsHandle, peer string, a4, a6, p4, p6 netip.Addr, ph *netlink.Handle) netlink.Link {
