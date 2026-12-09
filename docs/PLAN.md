@@ -62,6 +62,7 @@ internal/geoip/                RIR delegated-stats download/parse/cache
 internal/appwatch/             proc connector + /proc scan, cgroup placement
 internal/api/                  D-Bus names, JSON types, server + Go client
 internal/eventlog/             ring buffer of events
+internal/buildinfo/            version injected at link time
 tray/                          CMake Qt6 project (C++)
 dist/                          systemd unit, D-Bus policy, autostart .desktop, default config
 debian/ or packaging/          .deb build (staged tree + dpkg-deb via Makefile)
@@ -95,6 +96,11 @@ Precedence per packet (first match wins):
 
 "Blocked if VPN down" for `vpn` destinations applies in both modes (a VPN-listed
 destination never leaves unprotected).
+
+`enabled=false` turns rerouting off (nothing is marked direct) but keeps VPN-only
+enforcement for `vpn` apps and destinations — disabling split tunneling never opens a
+leak. Reference implementation: `rules.Decide` (unit-tested; the nftables generator is
+tested against it).
 
 ## 5. Kernel design
 
