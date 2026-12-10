@@ -83,6 +83,21 @@ func TestNormalizeMisc(t *testing.T) {
 	if _, err := NormalizeApp("bin/x"); err == nil {
 		t.Error("relative app path must be rejected")
 	}
+	for in, want := range map[string]string{
+		" desktop: org.telegram.desktop ": "desktop:org.telegram.desktop",
+		"script:myapp.py":                 "script:myapp.py",
+		"script:/opt/x/../x/run.py":       "script:/opt/x/run.py",
+		"telegram-desktop":                "telegram-desktop",
+	} {
+		if got, err := NormalizeApp(in); err != nil || got != want {
+			t.Errorf("NormalizeApp(%q) = %q %v, want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"desktop:", "desktop:a b", "script:", "script:rel/x.py"} {
+		if _, err := NormalizeApp(bad); err == nil {
+			t.Errorf("NormalizeApp(%q) must fail", bad)
+		}
+	}
 	if _, err := NormalizeHostPort("127.0.0.1", 0); err == nil {
 		t.Error("listen without port must be rejected")
 	}

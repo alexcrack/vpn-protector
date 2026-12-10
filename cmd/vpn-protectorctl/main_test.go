@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"vpn-protector/internal/api"
+	"vpn-protector/internal/appwatch"
 	"vpn-protector/internal/config"
 	"vpn-protector/internal/events"
 	"vpn-protector/internal/geoip"
@@ -36,6 +37,7 @@ func (f *fake) Status(context.Context) (api.Status, error) {
 			Uplink4: &vpnstate.Uplink{Name: "wlp0s20f3", Gateway: netip.MustParseAddr("192.168.10.1"), Metric: 600}, Warnings: []string{}},
 		DNS:      api.DNSStatus{Listen: "127.0.0.1:5300", Server: "192.0.0.8:5300", Link: "vpnprot0", Resolved: true, Guard: true, Upstreams: []string{"https://1.1.1.1/dns-query"}, Queries: 12, LastQuery: t0.Add(-5 * time.Second), LearnedDirect: 4},
 		GeoIP:    f.geo,
+		Apps:     api.AppsStatus{Rules: 2, Watching: true, Stats: appwatch.Stats{Cgroups: 3, Units: []string{"org.telegram.desktop"}}},
 		Problems: []string{"something odd"},
 	}, f.err
 }
@@ -68,6 +70,13 @@ func (f *fake) RefreshGeoIP(context.Context) error {
 	}
 	return f.err
 }
+func (f *fake) Processes(context.Context) ([]appwatch.ProcInfo, error) {
+	return []appwatch.ProcInfo{
+		{Comm: "bash", Exe: "/usr/bin/bash", AppID: "org.kde.yakuake", User: "alex", PIDs: []int{1, 2}, Verdict: "none"},
+		{Comm: "python3", Exe: "/usr/bin/python3.13", Script: "/opt/x/run.py", User: "alex", PIDs: []int{3}, Verdict: "vpn"},
+	}, f.err
+}
+
 func (f *fake) Watch(context.Context) (<-chan api.Notification, error) {
 	return f.notes, f.err
 }
@@ -180,6 +189,22 @@ func TestLogFollow(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestApps(t *testing.T) {
+	f := &fake{cfg: config.Default()}
+	_, out, _ := runCtl(t, f, "", "apps")
+	for _, want := range []string{"ROUTE", "/usr/bin/bash", "org.kde.yakuake", "vpn    /usr/bin/python3.13", "/opt/x/run.py"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("apps lacks %q:\n%s", want, out)
+		}
+	}
+	if _, out, _ = runCtl(t, f, "", "apps", "RUN.PY"); strings.Contains(out, "bash") || !strings.Contains(out, "python3") {
+		t.Errorf("filter:\n%s", out)
+	}
+	if _, out, _ = runCtl(t, f, "", "status"); !strings.Contains(out, "2 rules, 3 app cgroups; desktop apps: org.telegram.desktop") {
+		t.Errorf("status lacks apps line:\n%s", out)
+	}
+}
 
 func TestGeoIP(t *testing.T) {
 	f := &fake{cfg: config.Default(), notes: make(chan api.Notification, 4)}

@@ -166,15 +166,48 @@ Changes: rtnetlink link/addr/route subscriptions (all tables) + NM signals, debo
 (250 ms quiet, 1 s max) plus a 30 s resync; resubscribes after netlink errors.
 
 ### 5.4 Per-app placement (cgroup v2)
-- Detect process starts via proc connector (`PROC_EVENT_EXEC`), plus a periodic `/proc`
-  scan as fallback/initial sync.
-- Match by exe path / base name / comm.
-- Move the process into a dedicated child cgroup **inside its own systemd scope**
-  (`…/app-foo-123.scope/vpn-protector-vpn/`) and add that cgroup's id to `cg_vpn` /
-  `cg_direct`. Children inherit the cgroup; the systemd scope still owns it.
-- Fallback when the scope has controllers enabled (no-internal-process rule): match the
-  scope cgroup itself; reported as a warning in status.
-- Known limit: packets sent between exec and placement (~ms) are not covered; documented.
+App rule values (`internal/appwatch`):
+
+| value | matches |
+|---|---|
+| `telegram-desktop` | executable base name, or `comm` (15-byte truncation handled) |
+| `/opt/foo/bin/foo` | exact executable path |
+| `desktop:org.telegram.desktop` | everything in that desktop app's systemd unit (`app-…-<id>-N.scope` / `app-<id>@….service`, XDG unit naming; `\x2d` unescaped) |
+| `script:myapp.py`, `script:/opt/x/run.py` | interpreter running that script: first non-option argument (`-m mod`, `-jar x.jar` handled; `-c`/`-e` have none) |
+
+- Scope: only processes in user sessions (`/user.slice/`); system services are never
+  moved, even if a name matches.
+- Process starts: proc connector (`PROC_EVENT_EXEC`, `PROC_EVENT_COMM`; event mask on
+  kernels ≥ 6.6, 8 MB receive buffer; `ENOBUFS` → full rescan) plus a `/proc` rescan
+  every 30 s and on every rule change.
+- Exe/comm/script rules: the process is moved into `<its own cgroup>/vpnprot-<direct|vpn>`
+  (created without controllers — a label only, no limits — and chowned to the parent's
+  owner like systemd delegation, so the user's systemd can still stop and remove it).
+  The child's id is added to `cg_direct`/`cg_vpn` *before* the process enters it.
+  Children inherit; a child's own rule can only tighten (VPN wins). Rescan verdict:
+  own rule ∪ parent's verdict when the parent is in the same unit cgroup; an already
+  placed process (e.g. an orphaned helper) keeps its placement while a process of the
+  same unit still matches that rule.
+- `desktop:` rules label the unit's own cgroup (no processes are moved); the nft
+  `socket cgroupv2 level N` lookups for N = 1..10 match all descendants, including
+  sockets created before the rule.
+- Sockets keep the cgroup they were created in, and established direct connections
+  stay direct (`ct mark`). So when a running process becomes VPN-only, its TCP
+  (non-listening) and non-loopback UDP sockets are destroyed (`SOCK_DESTROY`, like
+  `ss -K`); the app reconnects through the VPN. Sockets created between exec and
+  placement are covered by the same rule.
+- Daemon stop: processes are moved back, children removed. After a crash, the next start
+  adopts leftover children (ids back into the sets, so the apps' existing sockets keep
+  matching), then the first rescan corrects or removes them.
+- Known limits: packets sent between exec and placement are not covered: the exec event
+  arrives in ~0.15 ms; the move itself (cgroup migration, RCU-synchronized) brings the
+  total to ~1.5–2 ms, up to ~10 ms when cold (integration test, kernel 7.0), unless cgroup2 is mounted with `favordynmods` (a system-wide
+  choice we leave to the admin). Apps almost never send anything that early
+  (decision: accept and document); a user can move their own process out of the child
+  (not a security boundary; undone at the next rescan); processes nested deeper than
+  10 cgroup levels are refused and reported in status.
+- `ListProcesses` (D-Bus) / `vpn-protectorctl apps`: user-session processes grouped by
+  program with app ID, script, user, PIDs and current routing — the app picker's data.
 
 ## 6. DNS
 
@@ -269,7 +302,7 @@ Implementation notes (M4):
   the previous config is re-applied. The event log records who made the change
   (`GetConnectionUnixUser`).
 - Errors: `org.local.VpnProtector.Error.InvalidArgument` (bad request),
-  `.Failed` (applying failed), `.NotImplemented` (`ListProcesses` until M6).
+  `.Failed` (applying failed), `.NotImplemented`.
 - `RefreshGeoIP` only starts the download (it can take minutes); progress and results
   arrive as events and `StatusChanged`.
 - Events: info and above, ring of 1000, IDs restart at 1 when the daemon restarts (clients
@@ -312,13 +345,14 @@ cgroup.procs + /proc/sys writes, reading other users' `/proc/PID/exe`).
 4. ✅ **M3** DNS proxy (DoH/DoT/plain) + resolved integration/guard.
 5. ✅ **M4** D-Bus API + `vpn-protectorctl`.
 6. ✅ **M5** GeoIP.
-7. **M6** App watcher + cgroup placement (app direct / VPN-only).
+7. ✅ **M6** App watcher + cgroup placement (app direct / VPN-only).
 8. **M7** Qt6 tray app.
 9. **M8** .deb packaging, docs (README, troubleshooting, browser DoH note).
 
 ## 13. Risks / open items
-- Systemd may dislike foreign child cgroups in scopes in edge cases → verify on M6; fallback
-  to scope matching.
+- Foreign child cgroups in systemd units: verified live in M6 (systemd 259) — units with a
+  `vpnprot-vpn` child start, stop and are removed normally, no journal complaints.
+  `desktop:` rules (unit labeling, nothing moved) remain the fallback.
 - Outline/NM may re-add `~.` to links continuously → guard reacts to events; verify in M3.
 - Direct-default mode marks almost all traffic: the never-touch set must cover every local
   overlay (Docker, Tailscale, libvirt); configurable extra ranges.

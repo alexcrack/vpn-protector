@@ -8,6 +8,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
+	"vpn-protector/internal/appwatch"
 	"vpn-protector/internal/config"
 	"vpn-protector/internal/events"
 )
@@ -121,6 +122,20 @@ func (c *Client) RemoveRule(ctx context.Context, t config.RuleType, value string
 }
 
 // RefreshGeoIP starts a download; watch Status().GeoIP for the result.
+// Processes lists user-session processes (grouped by program) with their
+// current placement.
+func (c *Client) Processes(ctx context.Context) ([]appwatch.ProcInfo, error) {
+	var s string
+	if err := c.call(ctx, "ListProcesses", &s); err != nil {
+		return nil, err
+	}
+	var out []appwatch.ProcInfo
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil, fmt.Errorf("decoding processes: %w", err)
+	}
+	return out, nil
+}
+
 func (c *Client) RefreshGeoIP(ctx context.Context) error {
 	return c.call(ctx, "RefreshGeoIP", nil)
 }

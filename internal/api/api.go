@@ -12,6 +12,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
+	"vpn-protector/internal/appwatch"
 	"vpn-protector/internal/geoip"
 	"vpn-protector/internal/vpnstate"
 )
@@ -49,6 +50,7 @@ type Status struct {
 	Network *vpnstate.State `json:"network"`
 	DNS     DNSStatus       `json:"dns"`
 	GeoIP   GeoIPStatus     `json:"geoip"`
+	Apps    AppsStatus      `json:"apps"`
 	// Problems are conditions that need the user's attention (resolved not
 	// using the proxy, no uplink, …), in addition to Network.Warnings.
 	Problems []string `json:"problems"`
@@ -69,6 +71,15 @@ type DNSStatus struct {
 	LastQuery     time.Time `json:"last_query"`
 	LearnedDirect int       `json:"learned_direct"`
 	LearnedVPN    int       `json:"learned_vpn"`
+}
+
+// AppsStatus describes app rules (internal/appwatch).
+type AppsStatus struct {
+	Rules int `json:"rules"` // enabled app rules
+	// Watching: process starts are followed live (proc connector); without
+	// it, processes are only found by periodic rescans.
+	Watching bool `json:"watching"`
+	appwatch.Stats
 }
 
 type GeoIPStatus struct {

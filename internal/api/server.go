@@ -11,6 +11,7 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
 
+	"vpn-protector/internal/appwatch"
 	"vpn-protector/internal/config"
 	"vpn-protector/internal/events"
 )
@@ -23,6 +24,8 @@ type Backend interface {
 	// persists it. who and what describe the change for the event log.
 	Update(who, what string, fn func(*config.Config) error) error
 	Events(since uint64) []events.Event
+	// Processes lists user-session processes for the app picker.
+	Processes() ([]appwatch.ProcInfo, error)
 	// RefreshGeoIP starts a GeoIP download in the background; progress and
 	// results are reported through events and StatusChanged.
 	RefreshGeoIP() error
@@ -212,7 +215,11 @@ func (m methods) RemoveRule(sender dbus.Sender, ruleJSON string) *dbus.Error {
 }
 
 func (m methods) ListProcesses() (string, *dbus.Error) {
-	return "", toDBusError(fmt.Errorf("ListProcesses: %w (app rules arrive in M6)", ErrNotImplemented))
+	ps, err := m.s.b.Processes()
+	if err != nil {
+		return "", toDBusError(err)
+	}
+	return mustJSON(ps), nil
 }
 
 func (m methods) GetEvents(since uint64) (string, *dbus.Error) {

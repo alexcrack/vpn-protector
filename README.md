@@ -6,10 +6,10 @@ Tailscale exit nodes). It never handles VPN keys or configs. It only decides, in
 kernel, which traffic leaves through the VPN and which leaves through the physical
 gateway.
 
-> **Status: pre-alpha (milestone M5).** The daemon detects VPN and uplink state, runs
-> the DNS proxy, enforces domain, CIDR and country rules and modes in the kernel
-> (nftables + policy routing), and is controlled with `vpn-protectorctl` over D-Bus. App
-> rules arrive in M6, the tray app in M7.
+> **Status: pre-alpha (milestone M6).** The daemon detects VPN and uplink state, runs
+> the DNS proxy, enforces domain, CIDR, country and app rules and modes in the kernel
+> (nftables + policy routing + cgroups), and is controlled with `vpn-protectorctl` over
+> D-Bus. The tray app arrives in M7.
 > See [docs/PLAN.md](docs/PLAN.md).
 
 ## Features (planned)
@@ -105,6 +105,17 @@ sudo nft list set inet vpn_protector dst_direct4   # learned addresses
 sudo nft list table inet vpn_protector             # whole ruleset
 ```
 
+App rules:
+
+```sh
+./bin/vpn-protectorctl apps firefox      # running programs, app IDs, current routing
+./bin/vpn-protectorctl add app desktop:firefox_work vpn   # a KDE menu app, all its processes
+./bin/vpn-protectorctl add app curl vpn  # by program name (or /path, or script:x.py)
+curl -s https://ipinfo.io/ip; echo       # now the VPN address, despite the domain rule
+cat /proc/self/cgroup                    # a shell isn't moved; `cat` with a rule would be
+systemd-cgls --user-unit app.slice       # vpnprot-vpn / vpnprot-direct children
+```
+
 Browsers with built-in "Secure DNS" (DoH) bypass the system resolver. Turn it off,
 otherwise domain rules don't apply to them.
 
@@ -125,6 +136,9 @@ sudo nft delete table inet vpn_protector
 sudo ip rule flush protocol 186; sudo ip -6 rule flush protocol 186
 sudo ip route flush table 100;   sudo ip -6 route flush table 100
 ```
+
+Child cgroups (`…/vpnprot-direct`, `…/vpnprot-vpn`) left by a killed daemon are harmless
+labels; the next start takes them over and cleans them up.
 
 If you ran a version before the dummy link, its `/run/systemd/resolved.conf.d` drop-in
 is removed on the next start. Its global `~.` domain stays until
@@ -148,6 +162,14 @@ daemon. Example rules:
 }
 ```
 
+App rules match a program name (`telegram-desktop`), an executable path
+(`/opt/foo/bin/foo`), a desktop app (`desktop:org.telegram.desktop`: everything started
+as that app from the menu) or a script run by an interpreter (`script:myapp.py`). They
+apply to processes in user sessions only, never to system services. A matching process
+is put into a child cgroup of its own systemd unit: a label for the firewall, with no
+resource limits or sandboxing. Its child processes follow it. When a running app becomes
+VPN-only, its open connections are closed once, so that it reconnects through the VPN.
+
 Precedence, highest first:
 
 1. never-touch destinations (LAN, loopback, CGNAT, …)
@@ -164,8 +186,10 @@ Full details are in [docs/PLAN.md §4](docs/PLAN.md).
 - **Browser DNS-over-HTTPS** ("Secure DNS" in Firefox and Chrome) bypasses the system
   resolver, so domain rules don't apply to those browsers. Turn it off in the browser
   settings. CIDR, country and app rules still apply.
-- Apps are detected right after they start, so a few milliseconds of traffic can slip
-  past before their rules take effect.
+- Apps are detected as they start, but placing them takes about 2 ms (up to 10 ms),
+  so traffic sent in that window can slip past their rules (apps rarely send anything that early).
+- App rules protect you from mistakes, not from yourself: a user can move their own
+  process out of its labeled cgroup (the next rescan, within 30 s, moves it back).
 
 ## Layout
 
@@ -180,6 +204,7 @@ internal/firewall      nftables table: classification, guard, masquerade (+ inte
 internal/routing       policy rules, table 100, rp_filter
 internal/dnsproxy      DNS proxy, DoH/DoT/plain upstream pools
 internal/learn         DNS-learned addresses: lifetime, reclassification
+internal/appwatch      app rules: process events, cgroup placement, socket closing
 internal/geoip         RIR statistics: download, MD5 check, cache, parsing
 internal/resolved      systemd-resolved: proxy link (vpnprot0), "~." guard
 internal/events        event history (GetEvents, live log)
