@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
-  <a href="#screenshots">Screenshots</a> ·
+  <a href="docs/screenshots.md">Screenshots</a> ·
   <a href="#features">Features</a> ·
   <a href="docs/troubleshooting.md">Troubleshooting</a> ·
   <a href="#building">Building</a>
@@ -32,6 +32,8 @@
     <img src="docs/images/status-light.png" width="760" alt="The VPN Protector window: status page">
   </picture>
 </p>
+
+<p align="center"><sub>More pages, in light and dark: <a href="docs/screenshots.md">screenshots</a>.</sub></p>
 
 VPN Protector decides, in the kernel, which traffic leaves through the VPN and which goes
 directly through your physical connection. It works **alongside** native VPN clients
@@ -73,38 +75,6 @@ the GeoIP cache.
 
 Problems? See [docs/troubleshooting.md](docs/troubleshooting.md) and
 `man vpn-protectord`, `man vpn-protectorctl`.
-
-## Screenshots
-
-<table>
-  <tr>
-    <th></th>
-    <th>Light</th>
-    <th>Dark</th>
-  </tr>
-  <tr>
-    <td><b>Status</b></td>
-    <td><img src="docs/images/status-light.png" width="400" alt="Status page, light theme"></td>
-    <td><img src="docs/images/status-dark.png" width="400" alt="Status page, dark theme"></td>
-  </tr>
-  <tr>
-    <td><b>Rules</b></td>
-    <td><img src="docs/images/rules-light.png" width="400" alt="Rules page, light theme"></td>
-    <td><img src="docs/images/rules-dark.png" width="400" alt="Rules page, dark theme"></td>
-  </tr>
-  <tr>
-    <td><b>Settings</b></td>
-    <td><img src="docs/images/settings-light.png" width="400" alt="Settings page, light theme"></td>
-    <td><img src="docs/images/settings-dark.png" width="400" alt="Settings page, dark theme"></td>
-  </tr>
-  <tr>
-    <td><b>Log</b></td>
-    <td><img src="docs/images/log-light.png" width="400" alt="Log page, light theme"></td>
-    <td><img src="docs/images/log-dark.png" width="400" alt="Log page, dark theme"></td>
-  </tr>
-</table>
-
-The window follows the desktop's colour scheme.
 
 ## Features
 
@@ -345,7 +315,7 @@ tray/tests             Qt Test: policy, models, QML load
 test/integration       root-only tests in network namespaces
 internal/buildinfo     version stamping
 docs/PLAN.md           design and milestones
-docs/images            screenshots
+docs/screenshots.md    screenshot gallery (images in docs/images)
 ```
 
 ## License
