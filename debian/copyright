@@ -1,0 +1,33 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: vpn-protector
+Upstream-Contact: Alexey Avramchik <a13xcrack@gmail.com>
+Source: https://github.com/alexcrack/vpn-protector
+Comment: The vpn-protectord and vpn-protectorctl binaries statically link these
+ Go modules (downloaded at build time, not part of the source):
+ github.com/godbus/dbus/v5 (BSD-2-clause), github.com/google/nftables
+ (Apache-2.0), github.com/mdlayher/netlink and github.com/mdlayher/socket
+ (MIT), github.com/miekg/dns (BSD-3-clause), github.com/vishvananda/netlink
+ and github.com/vishvananda/netns (Apache-2.0), golang.org/x/sys,
+ golang.org/x/net and golang.org/x/sync (BSD-3-clause), and the Go standard
+ library (BSD-3-clause).
+
+Files: *
+Copyright: 2026 Alexey Avramchik <a13xcrack@gmail.com>
+License: GPL-3+
+
+License: GPL-3+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+ .
+ This program is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+ .
+ You should have received a copy of the GNU General Public License
+ along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ .
+ On Debian systems, the complete text of the GNU General Public
+ License version 3 can be found in "/usr/share/common-licenses/GPL-3".

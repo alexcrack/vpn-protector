@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=VPN Protector
+Comment=Tray icon for VPN Protector
+Exec=vpn-protector-tray --hidden
+Icon=vpn-protector
+NoDisplay=true
+X-KDE-autostart-phase=2
+X-GNOME-Autostart-enabled=true

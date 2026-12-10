@@ -1,0 +1,52 @@
+#!/usr/bin/make -f
+# vpn-protector: Go daemon + CLI (built with the project Makefile) and the
+# Qt tray app (CMake, in tray/). Go modules are downloaded during the build.
+
+include /usr/share/dpkg/pkg-info.mk
+
+export DH_VERBOSE = 1
+# Go caches inside the build tree (HOME is not writable in clean builds).
+export GOPATH := $(CURDIR)/debian/.go/path
+export GOCACHE := $(CURDIR)/debian/.go/cache
+export GOMODCACHE := $(CURDIR)/debian/.go/mod
+# The go.mod toolchain is fetched if the distribution's Go is older.
+export GOTOOLCHAIN := auto
+export GOFLAGS := -modcacherw
+# Tray tests need no display.
+export QT_QPA_PLATFORM := offscreen
+export QT_QUICK_BACKEND := software
+
+TRAY_BUILD := debian/.build-tray
+GO_BIN := debian/.build-go
+
+%:
+	dh $@ --buildsystem=cmake+ninja --sourcedirectory=tray --builddirectory=$(TRAY_BUILD)
+
+override_dh_auto_configure:
+	dh_auto_configure -- \
+		-DCMAKE_BUILD_TYPE=RelWithDebInfo \
+		-DVPN_PROTECTOR_VERSION=$(DEB_VERSION) \
+		-DVPN_PROTECTOR_BUILD_TESTS=$(if $(filter nocheck,$(DEB_BUILD_OPTIONS)),OFF,ON)
+
+override_dh_auto_build:
+	$(MAKE) build VERSION=$(DEB_VERSION) BIN=$(GO_BIN)
+	dh_auto_build
+
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	go test ./...
+	dh_auto_test
+endif
+
+override_dh_auto_install:
+	dh_auto_install --destdir=debian/tmp
+	install -D -m0755 $(GO_BIN)/vpn-protectord debian/tmp/usr/sbin/vpn-protectord
+	install -D -m0755 $(GO_BIN)/vpn-protectorctl debian/tmp/usr/bin/vpn-protectorctl
+
+# Go binaries are static and already stripped (-s -w); dwz cannot process them.
+override_dh_dwz:
+
+override_dh_auto_clean:
+	dh_auto_clean
+	chmod -R u+w debian/.go 2>/dev/null || true
+	rm -rf debian/.go $(GO_BIN) $(TRAY_BUILD)

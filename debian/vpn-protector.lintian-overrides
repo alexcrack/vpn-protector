@@ -1,0 +1,4 @@
+# Go binaries built with CGO_ENABLED=0: static by design (no libc
+# dependency; the daemon talks to the kernel and D-Bus directly).
+statically-linked-binary [usr/bin/vpn-protectorctl]
+statically-linked-binary [usr/sbin/vpn-protectord]

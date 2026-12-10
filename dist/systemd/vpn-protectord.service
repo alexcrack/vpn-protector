@@ -1,0 +1,40 @@
+[Unit]
+Description=VPN Protector: split tunnelling and per-app kill switch
+Documentation=man:vpn-protectord(8) https://github.com/alexcrack/vpn-protector
+Wants=network-pre.target
+After=network-pre.target dbus.service systemd-resolved.service
+Before=network-online.target
+
+[Service]
+Type=dbus
+BusName=org.local.VpnProtector
+ExecStart=/usr/sbin/vpn-protectord
+Restart=on-failure
+RestartSec=1
+
+# Root, but only with what the daemon uses: rtnetlink, nftables, NFLOG, the
+# process connector, SOCK_DESTROY and SO_MARK (NET_ADMIN, NET_RAW); writes to
+# cgroup.procs and /proc/sys (DAC_OVERRIDE); open_by_handle_at for block
+# reports (DAC_READ_SEARCH); other users' /proc/PID/exe (SYS_PTRACE).
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+NoNewPrivileges=yes
+
+ConfigurationDirectory=vpn-protector
+StateDirectory=vpn-protector
+ProtectSystem=strict
+ReadWritePaths=/sys/fs/cgroup
+# Interpreter scripts under /home are read for script: rules.
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+# Deliberately not set: ProtectKernelTunables (rp_filter writes),
+# ProtectControlGroups (app cgroups), PrivateNetwork, ProtectProc=invisible
+# (every process is inspected).
+
+[Install]
+WantedBy=multi-user.target

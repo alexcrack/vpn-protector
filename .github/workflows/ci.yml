@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt and vet
+        run: make fmt-check vet
+      - name: Unit tests
+        run: go test ./...
+      - name: Race tests
+        run: go test -race ./...
+
+  integration:
+    name: Integration tests (root, network namespaces)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Integration tests
+        run: make test-integration
+
+  tray:
+    name: Tray build and tests
+    runs-on: ubuntu-24.04
+    # Qt >= 6.8 is needed; the newest hosted runner (24.04) ships Qt 6.4.
+    container: ubuntu:26.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install Qt and build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates cmake ninja-build g++ \
+            qt6-base-dev qt6-declarative-dev qt6-svg-dev \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-dialogs \
+            qml6-module-qtquick-effects qml6-module-qtquick-layouts qml6-module-qtquick-shapes \
+            qml6-module-qtquick-templates qml6-module-qtquick-window \
+            qml6-module-qtqml-workerscript qml6-module-qt-labs-folderlistmodel
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: |
+          cmake -S tray -B tray/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build tray/build
+      - name: Tests
+        run: ctest --test-dir tray/build --output-on-failure
+
+  # Snapshot .debs only for what lands on master, not for every PR.
+  deb:
+    name: Snapshot packages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: [go, integration, tray]
+    uses: ./.github/workflows/deb.yml
+    with:
+      snapshot: true

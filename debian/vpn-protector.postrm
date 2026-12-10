@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+#DEBHELPER#
+
+# The daemon writes its config and caches itself; purge removes them. The
+# system group stays (files elsewhere may still refer to it).
+if [ "$1" = purge ]; then
+    rm -rf /etc/vpn-protector /var/lib/vpn-protector
+fi
+
+exit 0
