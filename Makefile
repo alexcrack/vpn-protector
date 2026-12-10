@@ -5,7 +5,7 @@ LDFLAGS  := -s -w -X vpn-protector/internal/buildinfo.Version=$(VERSION)
 GOFLAGS  := -trimpath
 CMDS     := vpn-protectord vpn-protectorctl
 
-.PHONY: all build test test-race test-integration vet fmt fmt-check check clean install-dbus-policy uninstall-dbus-policy
+.PHONY: all build tray tray-test test test-race test-integration vet fmt fmt-check check clean install-dbus-policy uninstall-dbus-policy
 
 all: check build
 
@@ -16,6 +16,16 @@ $(BIN)/%: FORCE
 	CGO_ENABLED=0 $(GO) build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o $@ ./cmd/$*
 
 FORCE:
+
+# The Qt tray app (CMake; build dir tray/build).
+TRAY_BUILD := tray/build
+
+tray:
+	cmake -S tray -B $(TRAY_BUILD) -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+	cmake --build $(TRAY_BUILD)
+
+tray-test: tray
+	ctest --test-dir $(TRAY_BUILD) --output-on-failure
 
 test:
 	$(GO) test ./...
@@ -41,15 +51,18 @@ fmt-check:
 check: fmt-check vet test
 
 clean:
-	rm -rf $(BIN)
+	rm -rf $(BIN) $(TRAY_BUILD)
 
 # Development: lets the daemon own org.local.VpnProtector on the system bus
 # (the .deb installs the same file to /usr/share/dbus-1/system.d).
 DBUS_POLICY := /etc/dbus-1/system.d/org.local.VpnProtector.conf
 
+# Members of the vpn-protector group may change settings (everyone may read).
 install-dbus-policy:
+	getent group vpn-protector >/dev/null || sudo groupadd --system vpn-protector
 	sudo install -D -m 0644 dist/dbus/org.local.VpnProtector.conf $(DBUS_POLICY)
 	sudo systemctl reload dbus
+	@id -nG | grep -qw vpn-protector || echo "To change settings without sudo: sudo adduser $$USER vpn-protector, then log out and back in."
 
 uninstall-dbus-policy:
 	sudo rm -f $(DBUS_POLICY)

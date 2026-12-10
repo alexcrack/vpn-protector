@@ -44,15 +44,17 @@ type Daemon struct {
 	useDBus  bool
 	started  time.Time
 
-	mu    sync.Mutex
-	cfg   *config.Config
-	fw    *firewall.Firewall
-	rt    *routing.Manager
-	dns   *dnsStack
-	apps  *appsStack
-	srv   *api.Server // nil with --no-dbus
-	snap  *vpnstate.Snapshot
-	state *vpnstate.State
+	mu     sync.Mutex
+	cfg    *config.Config
+	fw     *firewall.Firewall
+	rt     *routing.Manager
+	dns    *dnsStack
+	apps   *appsStack
+	blk    *blockedStack // nil if NFLOG is unavailable
+	blkErr string
+	srv    *api.Server // nil with --no-dbus
+	snap   *vpnstate.Snapshot
+	state  *vpnstate.State
 
 	geo           *geoip.Store
 	geoKick       chan struct{}
@@ -157,8 +159,24 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 		}
 	}()
 
+	if blk, berr := d.startBlocked(ctx); berr != nil {
+		d.log.Error("kill-switch block reports unavailable", "err", berr)
+		d.mu.Lock()
+		d.blkErr = berr.Error()
+		d.mu.Unlock()
+	} else {
+		d.mu.Lock()
+		d.blk = blk
+		d.mu.Unlock()
+		defer func() {
+			if berr := blk.stop(); berr != nil {
+				d.log.Warn("stopping block reports", "err", berr)
+			}
+		}()
+	}
+
 	if conn != nil {
-		srv, err := api.Export(conn, d, d.log)
+		srv, err := api.Export(conn, d, d.log, nil)
 		if err != nil {
 			return err
 		}
@@ -323,6 +341,9 @@ func (d *Daemon) statusLocked() api.Status {
 		if st.Apps.LastError != "" {
 			st.Problems = append(st.Problems, "app rules: "+st.Apps.LastError)
 		}
+	}
+	if d.blkErr != "" {
+		st.Problems = append(st.Problems, "kill-switch block reports unavailable: "+d.blkErr)
 	}
 	if !st.DNS.Resolved {
 		st.Problems = append(st.Problems, "systemd-resolved does not use the DNS proxy: domain rules are inactive")

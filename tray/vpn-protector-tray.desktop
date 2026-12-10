@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=VPN Protector
+GenericName=Split tunnelling
+Comment=Choose which apps and sites bypass the VPN
+Exec=vpn-protector-tray
+Icon=vpn-protector
+Categories=Network;Settings;Qt;
+Keywords=vpn;split;tunnel;kill switch;route;
+StartupNotify=false
+SingleMainWindow=true

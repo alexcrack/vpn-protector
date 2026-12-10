@@ -7,6 +7,7 @@ package appwatch
 
 import (
 	"path"
+	"slices"
 	"strings"
 
 	"vpn-protector/internal/config"
@@ -106,6 +107,51 @@ func (m *Matcher) Match(p Proc) rules.Verdict {
 		}
 	}
 	return v
+}
+
+// RulesFor returns the app rule values (as written in the config) that give
+// p the verdict v: what a block report names as the cause. Desktop rules
+// are not included (see MatchUnit).
+func (m *Matcher) RulesFor(p Proc, v rules.Verdict) []string {
+	var out []string
+	add := func(mp map[string]rules.Verdict, k, value string) {
+		if k != "" && mp[k] == v && !slices.Contains(out, value) {
+			out = append(out, value)
+		}
+	}
+	if p.Exe != "" {
+		add(m.paths, p.Exe, p.Exe)
+		add(m.names, path.Base(p.Exe), path.Base(p.Exe))
+	}
+	if p.Comm != "" {
+		for name := range m.names {
+			if name == p.Comm || (len(name) > commLen && name[:commLen] == p.Comm) {
+				add(m.names, name, name)
+			}
+		}
+	}
+	if s := ScriptArg(p.Args); s != "" && len(m.scripts)+len(m.sPaths) > 0 {
+		add(m.sPaths, s, config.AppScriptPrefix+s)
+		add(m.scripts, path.Base(s), config.AppScriptPrefix+path.Base(s))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Has reports whether the rule value (as in the config) still gives
+// verdict v.
+func (m *Matcher) Has(value string, v rules.Verdict) bool {
+	switch {
+	case strings.HasPrefix(value, config.AppDesktopPrefix):
+		return m.desktops[strings.TrimPrefix(value, config.AppDesktopPrefix)] == v
+	case strings.HasPrefix(value, config.AppScriptPrefix+"/"):
+		return m.sPaths[strings.TrimPrefix(value, config.AppScriptPrefix)] == v
+	case strings.HasPrefix(value, config.AppScriptPrefix):
+		return m.scripts[strings.TrimPrefix(value, config.AppScriptPrefix)] == v
+	case strings.HasPrefix(value, "/"):
+		return m.paths[value] == v
+	}
+	return m.names[value] == v
 }
 
 // MatchUnit returns the verdict for a desktop app ID.

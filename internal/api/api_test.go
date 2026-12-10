@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,8 +28,9 @@ var testLog = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 // privateBus starts a dbus-daemon that applies dist/dbus's policy the way
 // the system bus does. ownAsMe additionally lets the test user own the name
-// (the real policy reserves it for root).
-func privateBus(t *testing.T, ownAsMe bool) string {
+// (the real policy reserves it for root); trusted lets the test user call
+// everything, as the policy does for the vpn-protector group.
+func privateBus(t *testing.T, ownAsMe, trusted bool) string {
 	t.Helper()
 	bin, err := exec.LookPath("dbus-daemon")
 	if err != nil {
@@ -42,6 +44,9 @@ func privateBus(t *testing.T, ownAsMe bool) string {
 	extra := ""
 	if ownAsMe {
 		extra = fmt.Sprintf(`<policy user="%s"><allow own="%s"/></policy>`, me.Username, BusName)
+	}
+	if trusted {
+		extra += fmt.Sprintf(`<policy user="%s"><allow send_destination="%s" send_interface="%s"/></policy>`, me.Username, BusName, Interface)
 	}
 	dir := t.TempDir()
 	conf := filepath.Join(dir, "bus.conf")
@@ -156,7 +161,7 @@ func TestClaimDeniedForNonRoot(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root")
 	}
-	addr := privateBus(t, false)
+	addr := privateBus(t, false, false)
 	err := Claim(connect(t, addr))
 	var ce *ClaimError
 	if !errors.As(err, &ce) || !strings.Contains(err.Error(), "policy") {
@@ -168,7 +173,7 @@ func TestAPI(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root")
 	}
-	addr := privateBus(t, true)
+	addr := privateBus(t, true, true)
 	srvConn := connect(t, addr)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -187,7 +192,7 @@ func TestAPI(t *testing.T) {
 	}
 	evlog := events.New(100)
 	be := &fakeBackend{cfg: config.Default(), log: evlog}
-	srv, err := Export(srvConn, be, testLog)
+	srv, err := Export(srvConn, be, testLog, func(uint32) bool { return true })
 	must(t, err)
 	be.mu.Lock()
 	be.onCfg = func() { srv.EmitConfigChanged(); srv.EmitStatus(be.Status()) }
@@ -197,6 +202,9 @@ func TestAPI(t *testing.T) {
 	st, err := cl.Status(ctx)
 	if err != nil || st.Version != "test" || st.Mode != "vpn-default" || !st.Enabled {
 		t.Fatalf("status %+v %v", st, err)
+	}
+	if ok, err := cl.CanModify(ctx); err != nil || !ok {
+		t.Fatalf("CanModify = %v, %v", ok, err)
 	}
 
 	// Mutations.
@@ -255,10 +263,11 @@ func TestAPI(t *testing.T) {
 		t.Fatalf("events %v %v", evs, err)
 	}
 
-	var gotStatus, gotEvent, gotCfg, gotOwner, gotStopped bool
+	srv.EmitBlocked(Blocked{Kind: "app", Name: "telegram-desktop", Count: 3})
+	var gotStatus, gotEvent, gotCfg, gotOwner, gotStopped, gotBlocked bool
 	srvConn.Close() // daemon exits
 	deadline := time.After(5 * time.Second)
-	for !(gotStatus && gotEvent && gotCfg && gotOwner && gotStopped) {
+	for !(gotStatus && gotEvent && gotCfg && gotOwner && gotStopped && gotBlocked) {
 		select {
 		case n := <-notes:
 			switch {
@@ -268,13 +277,15 @@ func TestAPI(t *testing.T) {
 				gotEvent = n.Event.Message == "VPN connected"
 			case n.ConfigChanged:
 				gotCfg = true
+			case n.Blocked != nil:
+				gotBlocked = n.Blocked.Name == "telegram-desktop" && n.Blocked.Count == 3
 			case n.OwnerChanged && n.Running:
 				gotOwner = true
 			case n.OwnerChanged && !n.Running:
 				gotStopped = true
 			}
 		case <-deadline:
-			t.Fatalf("signals: status=%v event=%v config=%v started=%v stopped=%v", gotStatus, gotEvent, gotCfg, gotOwner, gotStopped)
+			t.Fatalf("signals: status=%v event=%v config=%v started=%v stopped=%v blocked=%v", gotStatus, gotEvent, gotCfg, gotOwner, gotStopped, gotBlocked)
 		}
 	}
 }
@@ -283,10 +294,10 @@ func TestPolicyRestrictsInterfaces(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root")
 	}
-	addr := privateBus(t, true)
+	addr := privateBus(t, true, false)
 	srv := connect(t, addr)
 	must(t, Claim(srv))
-	_, err := Export(srv, &fakeBackend{cfg: config.Default(), log: events.New(1)}, testLog)
+	_, err := Export(srv, &fakeBackend{cfg: config.Default(), log: events.New(1)}, testLog, nil)
 	must(t, err)
 	obj := connect(t, addr).Object(BusName, Path)
 
@@ -301,6 +312,80 @@ func TestPolicyRestrictsInterfaces(t *testing.T) {
 	var de dbus.Error
 	if !errors.As(err, &de) || de.Name != "org.freedesktop.DBus.Error.AccessDenied" {
 		t.Fatalf("interfaces outside the policy must be denied, got %v", err)
+	}
+}
+
+// TestAccess: reading is open; changing needs the group, refused by the
+// bus policy and, should the policy let it through, by the daemon.
+func TestAccess(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, tc := range []struct {
+		name          string
+		trustedByBus  bool
+		daemonAllows  bool
+		wantCanModify bool
+	}{
+		{"not in group", false, false, false},
+		{"stale policy lets it through", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr := privateBus(t, true, tc.trustedByBus)
+			srv := connect(t, addr)
+			must(t, Claim(srv))
+			be := &fakeBackend{cfg: config.Default(), log: events.New(1)}
+			_, err := Export(srv, be, testLog, func(uint32) bool { return tc.daemonAllows })
+			must(t, err)
+			cl := NewClient(connect(t, addr))
+			if _, err := cl.Status(ctx); err != nil {
+				t.Errorf("reading must be open: %v", err)
+			}
+			if _, err := cl.Config(ctx); err != nil {
+				t.Errorf("reading the config must be open: %v", err)
+			}
+			if _, err := cl.Events(ctx, 0); err != nil {
+				t.Errorf("reading events must be open: %v", err)
+			}
+			if ok, err := cl.CanModify(ctx); err != nil || ok != tc.wantCanModify {
+				t.Errorf("CanModify = %v, %v", ok, err)
+			}
+			for name, err := range map[string]error{
+				"SetEnabled":   cl.SetEnabled(ctx, false),
+				"SetMode":      cl.SetMode(ctx, config.ModeDirectDefault),
+				"AddRule":      cl.AddRule(ctx, config.Rule{Type: config.RuleDomain, Value: "x.org", Action: config.ActionVPN, Enabled: true}),
+				"RemoveRule":   cl.RemoveRule(ctx, config.RuleDomain, "x.org"),
+				"SetConfig":    cl.SetConfig(ctx, []byte(`{}`)),
+				"RefreshGeoIP": cl.RefreshGeoIP(ctx),
+			} {
+				if !errors.Is(err, ErrAccessDenied) {
+					t.Errorf("%s: want ErrAccessDenied, got %v", name, err)
+				}
+			}
+			if len(be.changeLog()) != 0 {
+				t.Errorf("refused calls changed something: %q", be.changeLog())
+			}
+		})
+	}
+}
+
+func TestGroupMember(t *testing.T) {
+	if !GroupMember("no-such-group-vpnprot")(0) {
+		t.Error("root is always allowed")
+	}
+	me, _ := user.Current()
+	uid, _ := strconv.ParseUint(me.Uid, 10, 32)
+	if GroupMember("no-such-group-vpnprot")(uint32(uid)) {
+		t.Error("missing group allows nobody but root")
+	}
+	g, err := user.LookupGroupId(me.Gid)
+	if err != nil {
+		t.Skip(err)
+	}
+	if uid != 0 && !GroupMember(g.Name)(uint32(uid)) {
+		t.Errorf("primary group %s must count", g.Name)
 	}
 }
 

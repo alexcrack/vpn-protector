@@ -290,10 +290,17 @@ JSON payloads (strings) for forward compatibility.
 | `ListProcesses` | `() → s` | for the app picker |
 | `GetEvents` | `(t since_id) → s` | live log backfill |
 | `RefreshGeoIP` | `()` | |
-| signals | `StatusChanged(s)`, `Event(s)`, `ConfigChanged()` | |
+| `CanModify` | `() → b` | whether the caller may change things (tray greys out controls) |
+| signals | `StatusChanged(s)`, `Event(s)`, `ConfigChanged()`, `Blocked(s)` (M7) | |
 
-Access: any user (D-Bus policy `context="default"` allows send to our interface,
-Introspectable and Peer only); ownership root only (`dist/dbus/org.local.VpnProtector.conf`).
+Access (M7): reading (`GetStatus`, `GetConfig`, `ListProcesses`, `GetEvents`,
+`CanModify`, signals) is open to every local user. Changing (`SetConfig`, `SetEnabled`,
+`SetMode`, `AddRule`, `RemoveRule`, `RefreshGeoIP`) needs root or membership in the
+`vpn-protector` group. Enforced twice: by the D-Bus policy (per-member allow rules,
+`<policy group="vpn-protector">`) and by the daemon itself (caller's uid → supplementary
+groups from `/etc/group`; `AccessDenied` error), so a broken or stale policy file cannot
+open it up. Ownership root only (`dist/dbus/org.local.VpnProtector.conf`). The group is
+created by `make install-dbus-policy` (later the .deb); adding yourself needs a re-login.
 
 Implementation notes (M4):
 - The daemon claims the bus name (`DoNotQueue`) **before** touching the system: the
@@ -311,14 +318,77 @@ Implementation notes (M4):
 
 Config: `/etc/vpn-protector/config.json` (atomic writes). State: `/var/lib/vpn-protector/`.
 
-## 9. Tray app (Qt6 Widgets, C++)
-- `QSystemTrayIcon` (KDE StatusNotifierItem); icon states: VPN up (green) / VPN down (amber) /
-  bypass disabled (grey) / kill switch actively blocking (red badge) / daemon unreachable (crossed).
-- Left click → window; tabs: **Status**, **Rules** (domains/CIDRs/countries, action column),
-  **Apps** (picker: running processes + installed `.desktop` apps), **Settings**, **Log**.
-- QtDBus on the system bus; notifications via `org.freedesktop.Notifications` (no KF6
-  dependency) — VPN connect/disconnect, kill-switch blocks (rate-limited).
-- English only. Autostart via `/etc/xdg/autostart/vpn-protector-tray.desktop`.
+## 9. Tray app (Qt 6 Quick, C++ + QML)
+`tray/`, CMake, Qt 6 (Quick, QuickControls2, DBus, Widgets for `QSystemTrayIcon`/menu) — no
+KDE Frameworks dependency. Own modern look instead of strict Breeze: Qt Quick Controls 2
+Basic style, customised in a small QML theme (Inter-like system sans, rounded cards,
+pill/segmented controls, indigo accent `#4f46e5`, green/amber/red state colours, direct =
+blue, VPN only = violet). Light and dark variants, picked from the system palette.
+English only.
+Autostart via `/etc/xdg/autostart/vpn-protector-tray.desktop` (installed in M8).
+Design and mockups: agreed with the user before coding (see the mockup artifact).
+
+**Split:** C++ holds all logic — D-Bus client, list models (rules, processes, menu apps,
+log), status object, notifications, tray icon, settings; QML is views only. Logic is
+tested with Qt Test, views with Qt Quick Test (offscreen).
+
+**Process:** single instance (session-bus name `org.local.VpnProtector.Tray`; a second
+start raises the window). Closing the window hides it; Quit only from the tray menu.
+
+**Icon:** a shield with a lightning bolt (bundled SVG). App icon: white shield, indigo bolt
+on an indigo rounded square. **Tray icon** (`QSystemTrayIcon` → KDE StatusNotifierItem):
+outline shield + bolt in the panel's text colour plus a coloured state mark: VPN up / VPN down / rerouting
+disabled / blocking right now (`Blocked` in the last minute) / daemon unreachable.
+Tooltip: VPN, uplink, mode, problem count.
+Left click → window (remembers last tab and size). Right-click menu: status line,
+**Enabled** (checkable), **Add domain…** (domain + direct/VPN), **Open log**, Open
+window, Quit.
+
+**Window** (sidebar navigation with the VPN state at its foot; shortcuts Ctrl+1..5, Ctrl+N add rule, Del remove, Ctrl+F filter):
+- **Status** — summary card (VPN up/down, enabled, mode, problems with fix hints) +
+  collapsible details (uplink, egress, DNS counters, GeoIP, app cgroups); refreshed on
+  `StatusChanged` (+ every 5 s while visible, for DNS counters).
+- **Rules** — read-only table (type, value, action, enabled checkbox, comment) with a
+  filter box; Add / Edit open a dialog (type, value, action, comment; the daemon's
+  validation error shown inline); Remove; Export / Import JSON (import: merge or
+  replace); country rules show GeoIP data state.
+- **Apps** — *Menu apps* (`.desktop` files from XDG data dirs, with icons;
+  `NoDisplay`/`Hidden` skipped; desktop file ID = systemd unit app ID → `desktop:<id>`)
+  and *Running* (`ListProcesses`, grouped → program name / path / `script:`). Each row
+  has a selector Default · Direct · VPN only that adds/removes the rule at once, and
+  shows its live routing.
+- **Settings** — cards (Routing, DNS, Country data, Notifications), applied instantly (each change is one `SetConfig`; errors inline,
+  the control reverts): mode, enabled, allow LAN for VPN-only apps, DNS upstreams,
+  direct-DNS route, GeoIP refresh interval + "refresh now"; tray-only (QSettings,
+  `~/.config/vpn-protector/tray.conf`): notification checkboxes.
+- **Log** — daemon ring buffer only (`GetEvents` backfill + `Event` signal), level
+  filter, search, Copy / Save as….
+
+Controls are disabled with a hint ("add yourself to the vpn-protector group") when
+`CanModify` is false. The daemon going away (`NameOwnerChanged`) shows "daemon not
+running" everywhere and reconnects automatically.
+
+**Notifications** (`org.freedesktop.Notifications` over the session bus), each with a
+checkbox in Settings (all on by default); clicking one opens the window:
+- VPN connected / disconnected (with "N VPN-only apps are now blocked").
+- Problems: a new entry in `Status.problems`; daemon stopped / started — action
+  **Open status**.
+- Kill-switch blocks: from the `Blocked` signal, at most one per app/destination per
+  minute — actions **Route direct** (adds a direct rule for that app/domain) and
+  **Open rules**.
+
+**Blocked signal (daemon side).** `guard_post` logs before dropping:
+`limit rate 10/second burst 20 log group 7801` (NFLOG, header only). The daemon reads
+group 7801 over nfnetlink_log (Netlink, no shell), takes the packet's 5-tuple, finds the
+socket with sock_diag and its cgroup id (`INET_DIAG_CGROUP_ID`), and attributes it:
+our app label → app (desktop app ID or program name); otherwise a VPN-only destination
+(name from the DNS learner if known, else the address). It aggregates per app /
+destination and emits `Blocked({"kind":"app|destination","name":…,"count":…,"since":…})`
+at most once per second each; also logged as an event (rate-limited).
+
+**Testing:** Qt Test (offscreen) for C++ — status/config JSON parsing, models,
+`.desktop` parsing, icon state logic, notification rate limiting; Qt Quick Test for views; Go unit + integration
+tests for policy/group checks and NFLOG attribution; live test on the desktop.
 
 ## 10. systemd unit (sketch)
 `Type=dbus`, `BusName=org.local.VpnProtector`, `After=network-pre.target dbus.service`,
@@ -346,7 +416,7 @@ cgroup.procs + /proc/sys writes, reading other users' `/proc/PID/exe`).
 5. ✅ **M4** D-Bus API + `vpn-protectorctl`.
 6. ✅ **M5** GeoIP.
 7. ✅ **M6** App watcher + cgroup placement (app direct / VPN-only).
-8. **M7** Qt6 tray app.
+8. ✅ **M7** Qt6 tray app (+ group-based access, kill-switch block reports).
 9. **M8** .deb packaging, docs (README, troubleshooting, browser DoH note).
 
 ## 13. Risks / open items

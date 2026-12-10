@@ -177,6 +177,17 @@ func TestWatcherPlacement(t *testing.T) {
 	if got := fs.procs[40].Cgroup; got != tab+"/vpnprot-vpn" || labeled(fs, sink, 40) != rules.VPN {
 		t.Fatalf("chrome in %s (%v)", got, labeled(fs, sink, 40))
 	}
+	// Block reports name the app and the rule (also for sockets in a
+	// cgroup below the labeled one).
+	for _, cg := range []string{tab + "/vpnprot-vpn", tab + "/vpnprot-vpn/sub"} {
+		ref, ok := w.Describe(cg)
+		if !ok || ref.Name != "chrome" || ref.Verdict != rules.VPN || !slices.Equal(ref.Rules, []string{"chrome"}) {
+			t.Errorf("Describe(%s) = %+v, %v", cg, ref, ok)
+		}
+	}
+	if _, ok := w.Describe(tab); ok {
+		t.Error("Describe of an unlabeled cgroup")
+	}
 	// chrome's helpers inherit VPN without any rule of their own.
 	fs.fork(41, 40, "/opt/google/chrome/chrome_crashpad_handler")
 	w.handleExec(41)
@@ -235,6 +246,10 @@ func TestWatcherDesktopRule(t *testing.T) {
 	}
 	if st := w.Stats(); len(st.Units) != 1 || st.Units[0] != "org.telegram.desktop" {
 		t.Errorf("stats %+v", st)
+	}
+	if ref, ok := w.Describe(tgScope); !ok || ref.AppID != "org.telegram.desktop" ||
+		!slices.Equal(ref.Rules, []string{"desktop:org.telegram.desktop"}) {
+		t.Errorf("Describe = %+v, %v", ref, ok)
 	}
 	// A new instance of the app (new scope) is labeled on exec.
 	fs.spawn(21, 1, "/usr/bin/telegram-desktop", appSlice+"/app-org.telegram.desktop-777.scope")

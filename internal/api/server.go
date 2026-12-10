@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os/user"
+	"slices"
 	"strconv"
 
 	"github.com/godbus/dbus/v5"
@@ -33,9 +34,37 @@ type Backend interface {
 
 // Server exports the API object on a bus connection.
 type Server struct {
-	conn *dbus.Conn
-	b    Backend
-	log  *slog.Logger
+	conn  *dbus.Conn
+	b     Backend
+	log   *slog.Logger
+	allow Authorizer
+}
+
+// Authorizer decides whether a caller (by uid) may change settings.
+type Authorizer func(uid uint32) bool
+
+// GroupMember allows root and members of group (primary or supplementary,
+// as listed in the user database: a new member needs no daemon restart,
+// but the D-Bus policy only sees the group after a new login).
+func GroupMember(group string) Authorizer {
+	return func(uid uint32) bool {
+		if uid == 0 {
+			return true
+		}
+		g, err := user.LookupGroup(group)
+		if err != nil {
+			return false
+		}
+		u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
+		if err != nil {
+			return false
+		}
+		if u.Gid == g.Gid {
+			return true
+		}
+		ids, err := u.GroupIds()
+		return err == nil && slices.Contains(ids, g.Gid)
+	}
 }
 
 // ClaimError explains why the bus name could not be taken.
@@ -61,9 +90,14 @@ func Claim(conn *dbus.Conn) error {
 	return nil
 }
 
-// Export makes the API callable. The name must already be claimed.
-func Export(conn *dbus.Conn, b Backend, log *slog.Logger) (*Server, error) {
-	s := &Server{conn: conn, b: b, log: log}
+// Export makes the API callable. The name must already be claimed. allow
+// decides who may change settings (nil: root and the Group members); the
+// D-Bus policy enforces the same, this is the second line.
+func Export(conn *dbus.Conn, b Backend, log *slog.Logger, allow Authorizer) (*Server, error) {
+	if allow == nil {
+		allow = GroupMember(Group)
+	}
+	s := &Server{conn: conn, b: b, log: log, allow: allow}
 	if err := conn.Export(methods{s}, Path, Interface); err != nil {
 		return nil, err
 	}
@@ -84,6 +118,9 @@ func (s *Server) EmitStatus(st Status) { s.emit(SignalStatusChanged, mustJSON(st
 
 // EmitEvent sends Event.
 func (s *Server) EmitEvent(e events.Event) { s.emit(SignalEvent, mustJSON(e)) }
+
+// EmitBlocked sends Blocked.
+func (s *Server) EmitBlocked(r Blocked) { s.emit(SignalBlocked, mustJSON(r)) }
 
 // EmitConfigChanged sends ConfigChanged.
 func (s *Server) EmitConfigChanged() { s.emit(SignalConfigChanged) }
@@ -116,10 +153,35 @@ func invalid(format string, a ...any) error {
 // the value, so they live on their own type).
 type methods struct{ s *Server }
 
+func (m methods) uid(sender dbus.Sender) (uint32, error) {
+	var uid uint32
+	err := m.s.conn.BusObject().Call("org.freedesktop.DBus.GetConnectionUnixUser", 0, string(sender)).Store(&uid)
+	return uid, err
+}
+
+// mayModify reports whether the caller may change settings.
+func (m methods) mayModify(sender dbus.Sender) bool {
+	uid, err := m.uid(sender)
+	return err == nil && m.s.allow(uid)
+}
+
+// check returns AccessDenied unless the caller may change settings.
+func (m methods) check(sender dbus.Sender) *dbus.Error {
+	if m.mayModify(sender) {
+		return nil
+	}
+	m.s.log.Warn("change refused: caller is not root or in the "+Group+" group", "by", m.who(sender))
+	return dbus.NewError(ErrNameAccessDenied, []any{ErrAccessDenied.Error()})
+}
+
+func (m methods) CanModify(sender dbus.Sender) (bool, *dbus.Error) {
+	return m.mayModify(sender), nil
+}
+
 // who describes the caller for the event log ("alex (uid 1000)").
 func (m methods) who(sender dbus.Sender) string {
-	var uid uint32
-	if err := m.s.conn.BusObject().Call("org.freedesktop.DBus.GetConnectionUnixUser", 0, string(sender)).Store(&uid); err != nil {
+	uid, err := m.uid(sender)
+	if err != nil {
 		return string(sender)
 	}
 	id := strconv.FormatUint(uint64(uid), 10)
@@ -142,6 +204,9 @@ func (m methods) GetConfig() (string, *dbus.Error) {
 }
 
 func (m methods) SetConfig(sender dbus.Sender, cfgJSON string) *dbus.Error {
+	if err := m.check(sender); err != nil {
+		return err
+	}
 	c, err := config.Parse([]byte(cfgJSON))
 	if err != nil {
 		return toDBusError(invalid("%v", err))
@@ -153,6 +218,9 @@ func (m methods) SetConfig(sender dbus.Sender, cfgJSON string) *dbus.Error {
 }
 
 func (m methods) SetEnabled(sender dbus.Sender, on bool) *dbus.Error {
+	if err := m.check(sender); err != nil {
+		return err
+	}
 	what := "disabled rerouting"
 	if on {
 		what = "enabled rerouting"
@@ -164,6 +232,9 @@ func (m methods) SetEnabled(sender dbus.Sender, on bool) *dbus.Error {
 }
 
 func (m methods) SetMode(sender dbus.Sender, mode string) *dbus.Error {
+	if err := m.check(sender); err != nil {
+		return err
+	}
 	md := config.Mode(mode)
 	if md != config.ModeVPNDefault && md != config.ModeDirectDefault {
 		return toDBusError(invalid("mode must be %q or %q, not %q", config.ModeVPNDefault, config.ModeDirectDefault, mode))
@@ -187,6 +258,9 @@ func decodeRule(s string) (config.Rule, error) {
 }
 
 func (m methods) AddRule(sender dbus.Sender, ruleJSON string) *dbus.Error {
+	if err := m.check(sender); err != nil {
+		return err
+	}
 	r, err := decodeRule(ruleJSON)
 	if err != nil {
 		return toDBusError(err)
@@ -198,6 +272,9 @@ func (m methods) AddRule(sender dbus.Sender, ruleJSON string) *dbus.Error {
 }
 
 func (m methods) RemoveRule(sender dbus.Sender, ruleJSON string) *dbus.Error {
+	if err := m.check(sender); err != nil {
+		return err
+	}
 	var r config.Rule
 	if err := json.Unmarshal([]byte(ruleJSON), &r); err != nil {
 		return toDBusError(invalid("rule: %v", err))
@@ -227,6 +304,9 @@ func (m methods) GetEvents(since uint64) (string, *dbus.Error) {
 }
 
 func (m methods) RefreshGeoIP(sender dbus.Sender) *dbus.Error {
+	if err := m.check(sender); err != nil {
+		return err
+	}
 	m.s.log.Info("GeoIP refresh requested", "by", m.who(sender))
 	return toDBusError(m.s.b.RefreshGeoIP())
 }
@@ -255,11 +335,13 @@ var node = &introspect.Node{
 				{Name: "ListProcesses", Args: []introspect.Arg{out("processes_json", "s")}},
 				{Name: "GetEvents", Args: []introspect.Arg{in("since_id", "t"), out("events_json", "s")}},
 				{Name: "RefreshGeoIP"},
+				{Name: "CanModify", Args: []introspect.Arg{out("allowed", "b")}},
 			},
 			Signals: []introspect.Signal{
 				{Name: "StatusChanged", Args: []introspect.Arg{{Name: "status_json", Type: "s"}}},
 				{Name: "Event", Args: []introspect.Arg{{Name: "event_json", Type: "s"}}},
 				{Name: "ConfigChanged"},
+				{Name: "Blocked", Args: []introspect.Arg{{Name: "report_json", Type: "s"}}},
 			},
 		},
 	},
