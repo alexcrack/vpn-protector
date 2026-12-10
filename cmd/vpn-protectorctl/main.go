@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"vpn-protector/internal/api"
+	"vpn-protector/internal/appwatch"
 	"vpn-protector/internal/buildinfo"
 	"vpn-protector/internal/config"
 	"vpn-protector/internal/events"
@@ -30,6 +31,8 @@ commands:
   add <type> <value> <action>        add or update a rule
       [--comment TEXT] [--disabled]    type: domain|cidr|country|app
                                        action: direct|vpn
+                                       app values: program name, /path/to/exe,
+                                       desktop:<app-id>, script:<name|/path>
   remove <type> <value>              remove a rule
   mode vpn-default|direct-default    unmatched traffic: VPN or direct
   enable | disable                   turn rerouting on / off
@@ -38,6 +41,7 @@ commands:
   log [-f] [-n N] [--json]           recent events; -f follows live
   geoip [--json]                     GeoIP data: age, sources, countries in rules
   geoip refresh                      download GeoIP data now and wait for the result
+  apps [--json] [FILTER]             running programs, their app IDs and routing
   version                            print version
 
 Changes are saved to the daemon's config file and applied immediately.
@@ -54,6 +58,7 @@ type daemonAPI interface {
 	RemoveRule(context.Context, config.RuleType, string) error
 	Events(context.Context, uint64) ([]events.Event, error)
 	RefreshGeoIP(context.Context) error
+	Processes(context.Context) ([]appwatch.ProcInfo, error)
 	Watch(context.Context) (<-chan api.Notification, error)
 }
 
@@ -152,6 +157,7 @@ var commands = map[string]command{
 	"config": cmdConfig,
 	"log":    cmdLog,
 	"geoip":  cmdGeoIP,
+	"apps":   cmdApps,
 }
 
 // parse accepts flags anywhere between positional arguments.
@@ -235,6 +241,16 @@ func formatStatus(w io.Writer, st api.Status, now time.Time) {
 			codes = append(codes, c.Code)
 		}
 		p("GeoIP:", "%s; countries in rules: %s", geoAge(g, now), strings.Join(codes, ", "))
+	}
+	if a := st.Apps; a.Rules > 0 {
+		x := fmt.Sprintf("%d rules, %d app cgroups", a.Rules, a.Cgroups)
+		if len(a.Units) > 0 {
+			x += "; desktop apps: " + strings.Join(a.Units, ", ")
+		}
+		if !a.Watching {
+			x += " (process starts not followed)"
+		}
+		p("Apps:", "%s", x)
 	}
 	tw.Flush()
 	fmt.Fprintln(w)
@@ -490,6 +506,60 @@ func age(d time.Duration) string {
 		return fmt.Sprintf("%dh", int(d.Hours()))
 	}
 	return d.Round(time.Minute).String()
+}
+
+func cmdApps(ctx context.Context, c daemonAPI, args []string, e env) error {
+	fs := flag.NewFlagSet("apps", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 1 {
+		return errUsage
+	}
+	ps, err := c.Processes(ctx)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 1 {
+		f := strings.ToLower(pos[0])
+		ps = slices.DeleteFunc(ps, func(p appwatch.ProcInfo) bool {
+			return !strings.Contains(strings.ToLower(p.Comm+" "+p.Exe+" "+p.Script+" "+p.AppID), f)
+		})
+	}
+	if *asJSON {
+		return writeJSON(e.stdout, ps)
+	}
+	if len(ps) == 0 {
+		fmt.Fprintln(e.stdout, "no matching processes")
+		return nil
+	}
+	tw := tabwriter.NewWriter(e.stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "ROUTE	PROGRAM	PROCS	DESKTOP APP	SCRIPT	USER")
+	for _, p := range ps {
+		prog := p.Exe
+		if prog == "" {
+			prog = p.Comm
+		}
+		route := map[string]string{"none": "-"}[p.Verdict]
+		if route == "" {
+			route = p.Verdict
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", route, prog, len(p.PIDs), dash(p.AppID), dash(p.Script), p.User)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	fmt.Fprintln(e.stdout, "\nAdd a rule: vpn-protectorctl add app <program name | /path | desktop:<app> | script:<script>> direct|vpn")
+	return nil
+}
+
+func dash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }
 
 func cmdGeoIP(ctx context.Context, c daemonAPI, args []string, e env) error {

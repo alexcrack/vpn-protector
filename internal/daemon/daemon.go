@@ -23,6 +23,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"vpn-protector/internal/api"
+	"vpn-protector/internal/appwatch"
 	"vpn-protector/internal/buildinfo"
 	"vpn-protector/internal/config"
 	"vpn-protector/internal/events"
@@ -48,6 +49,7 @@ type Daemon struct {
 	fw    *firewall.Firewall
 	rt    *routing.Manager
 	dns   *dnsStack
+	apps  *appsStack
 	srv   *api.Server // nil with --no-dbus
 	snap  *vpnstate.Snapshot
 	state *vpnstate.State
@@ -143,6 +145,18 @@ func (d *Daemon) Run(ctx context.Context) (err error) {
 		}
 	}()
 
+	d.mu.Lock()
+	d.apps = startApps(ctx, cfg, fw, d.log)
+	d.mu.Unlock()
+	defer func() { // runs before the DNS cleanup above
+		if aerr := d.apps.stop(); aerr != nil {
+			d.log.Error("app rule cleanup incomplete", "err", aerr)
+			err = errors.Join(err, aerr)
+		} else {
+			d.log.Info("moved app processes back to their own cgroups")
+		}
+	}()
+
 	if conn != nil {
 		srv, err := api.Export(conn, d, d.log)
 		if err != nil {
@@ -212,6 +226,9 @@ func (d *Daemon) applyConfigLocked(cfg *config.Config) error {
 	if err := d.dns.reconfigure(cfg); err != nil {
 		d.log.Error("DNS reconfiguration failed", "err", err)
 	}
+	if d.apps != nil {
+		d.apps.reconfigure(cfg)
+	}
 	if routingOptions(old) != routingOptions(cfg) {
 		if err := d.rt.Close(); err != nil {
 			d.log.Warn("removing old routing setup", "err", err)
@@ -270,6 +287,17 @@ func (d *Daemon) Config() *config.Config {
 	return d.cfg.Clone()
 }
 
+// Processes implements api.Backend.
+func (d *Daemon) Processes() ([]appwatch.ProcInfo, error) {
+	d.mu.Lock()
+	a := d.apps
+	d.mu.Unlock()
+	if a == nil {
+		return nil, errors.New("app watcher not started yet")
+	}
+	return a.w.Processes()
+}
+
 // Events implements api.Backend.
 func (d *Daemon) Events(since uint64) []events.Event { return d.ev.Since(since) }
 
@@ -287,6 +315,15 @@ func (d *Daemon) statusLocked() api.Status {
 		Network: d.state, DNS: d.dns.status(d.cfg), GeoIP: d.geoStatusLocked(), Problems: []string{},
 	}
 	st.Problems = append(st.Problems, d.geoProblemsLocked(st.GeoIP)...)
+	if d.apps != nil {
+		st.Apps = d.apps.status()
+		if st.Apps.Rules > 0 && !st.Apps.Watching {
+			st.Problems = append(st.Problems, "process starts are not followed: app rules apply up to 30s late")
+		}
+		if st.Apps.LastError != "" {
+			st.Problems = append(st.Problems, "app rules: "+st.Apps.LastError)
+		}
+	}
 	if !st.DNS.Resolved {
 		st.Problems = append(st.Problems, "systemd-resolved does not use the DNS proxy: domain rules are inactive")
 	}

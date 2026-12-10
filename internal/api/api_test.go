@@ -18,6 +18,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 
+	"vpn-protector/internal/appwatch"
 	"vpn-protector/internal/config"
 	"vpn-protector/internal/events"
 )
@@ -103,6 +104,10 @@ func (f *fakeBackend) Status() Status {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return Status{Version: "test", Enabled: f.cfg.Enabled, Mode: string(f.cfg.Mode), Rules: len(f.cfg.Rules), Problems: []string{}}
+}
+
+func (f *fakeBackend) Processes() ([]appwatch.ProcInfo, error) {
+	return []appwatch.ProcInfo{{Comm: "bash", Exe: "/usr/bin/bash", User: "u", PIDs: []int{1}, Verdict: "none"}}, nil
 }
 
 func (f *fakeBackend) Config() *config.Config {
@@ -227,9 +232,8 @@ func TestAPI(t *testing.T) {
 	if len(be.changeLog()) != 4 { // RefreshGeoIP below adds one more
 		t.Fatal("invalid requests must not change the config")
 	}
-	var lp string
-	if err := cl.call(ctx, "ListProcesses", &lp); err == nil || !strings.Contains(err.Error(), "M6") {
-		t.Errorf("ListProcesses: %v", err)
+	if ps, err := cl.Processes(ctx); err != nil || len(ps) != 1 || ps[0].Comm != "bash" {
+		t.Errorf("Processes: %+v %v", ps, err)
 	}
 	must(t, cl.RefreshGeoIP(ctx))
 	if ch := be.changeLog(); ch[len(ch)-1] != "geoip refresh" {

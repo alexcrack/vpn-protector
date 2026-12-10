@@ -12,7 +12,12 @@ const (
 	RuleDomain  RuleType = "domain"  // suffix match on whole labels
 	RuleCIDR    RuleType = "cidr"    // IPv4/IPv6 address or prefix
 	RuleCountry RuleType = "country" // ISO 3166-1 alpha-2, via GeoIP
-	RuleApp     RuleType = "app"     // exe base name, comm, or absolute exe path
+	// RuleApp values (internal/appwatch):
+	//   name                 executable base name or process name (comm)
+	//   /abs/path            exact executable
+	//   desktop:<app-id>     everything in that desktop app's systemd unit
+	//   script:<name|path>   interpreter running that script (python3 x.py)
+	RuleApp RuleType = "app"
 )
 
 var RuleTypes = []RuleType{RuleDomain, RuleCIDR, RuleCountry, RuleApp}

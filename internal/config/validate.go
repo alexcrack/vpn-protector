@@ -161,6 +161,12 @@ func NormalizeCountry(s string) (string, error) {
 }
 
 // NormalizeApp accepts an executable base name / comm, or an absolute path.
+// App rule prefixes (see RuleApp).
+const (
+	AppDesktopPrefix = "desktop:"
+	AppScriptPrefix  = "script:"
+)
+
 func NormalizeApp(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -168,6 +174,26 @@ func NormalizeApp(s string) (string, error) {
 	}
 	if strings.ContainsAny(s, "\n\x00") || len(s) > 4096 {
 		return "", fmt.Errorf("invalid app name %q", s)
+	}
+	if id, ok := strings.CutPrefix(s, AppDesktopPrefix); ok {
+		id = strings.TrimSpace(id)
+		if id == "" || strings.ContainsAny(id, "/ \t") {
+			return "", fmt.Errorf("invalid desktop app ID %q (e.g. desktop:org.telegram.desktop)", id)
+		}
+		return AppDesktopPrefix + id, nil
+	}
+	if sc, ok := strings.CutPrefix(s, AppScriptPrefix); ok {
+		sc = strings.TrimSpace(sc)
+		if sc == "" {
+			return "", errors.New("empty script name (e.g. script:myapp.py)")
+		}
+		if strings.Contains(sc, "/") {
+			if !filepath.IsAbs(sc) {
+				return "", fmt.Errorf("script path must be absolute: %q", sc)
+			}
+			sc = filepath.Clean(sc)
+		}
+		return AppScriptPrefix + sc, nil
 	}
 	if strings.Contains(s, "/") {
 		if !filepath.IsAbs(s) {
