@@ -4,6 +4,7 @@
 
 #include <QFileInfo>
 #include <QHash>
+#include <QSet>
 
 #include <algorithm>
 
@@ -35,7 +36,7 @@ void AppsModel::setShowRunning(bool on)
         return;
     m_running = on;
     emit modeChanged();
-    rebuild();
+    rebuild(true);
 }
 
 void AppsModel::setSearch(const QString &s)
@@ -44,7 +45,7 @@ void AppsModel::setSearch(const QString &s)
         return;
     m_search = s;
     emit searchChanged();
-    rebuild();
+    rebuild(true);
 }
 
 QString AppsModel::ruleValueForProcess(const QVariantMap &p)
@@ -93,10 +94,67 @@ QString liveText(const Live &l, const QString &route, const QString &defaultRout
 }
 } // namespace
 
-void AppsModel::rebuild()
+void AppsModel::rebuild(bool reset)
 {
-    beginResetModel();
-    m_rows.clear();
+    const QList<Row> rows = computeRows();
+    if (reset) {
+        beginResetModel();
+        m_rows = rows;
+        endResetModel();
+    } else {
+        applyRows(rows);
+    }
+    emit rowsChanged();
+}
+
+void AppsModel::applyRows(const QList<Row> &rows)
+{
+    QSet<QString> wanted;
+    for (const Row &r : rows)
+        wanted.insert(r.ruleValue);
+    // Drop rows that are gone (from the bottom, so indexes stay valid).
+    for (int i = m_rows.size() - 1; i >= 0; --i) {
+        if (!wanted.contains(m_rows[i].ruleValue)) {
+            beginRemoveRows({}, i, i);
+            m_rows.removeAt(i);
+            endRemoveRows();
+        }
+    }
+    // Walk the target order: keep, move up or insert each row.
+    for (int i = 0; i < rows.size(); ++i) {
+        const Row &r = rows[i];
+        if (i < m_rows.size() && m_rows[i].ruleValue == r.ruleValue) {
+            if (!(m_rows[i] == r)) {
+                m_rows[i] = r;
+                emit dataChanged(index(i), index(i));
+            }
+            continue;
+        }
+        int j = -1;
+        for (int k = i + 1; k < m_rows.size(); ++k)
+            if (m_rows[k].ruleValue == r.ruleValue) {
+                j = k;
+                break;
+            }
+        if (j >= 0) {
+            beginMoveRows({}, j, j, {}, i);
+            m_rows.move(j, i);
+            endMoveRows();
+            if (!(m_rows[i] == r)) {
+                m_rows[i] = r;
+                emit dataChanged(index(i), index(i));
+            }
+        } else {
+            beginInsertRows({}, i, i);
+            m_rows.insert(i, r);
+            endInsertRows();
+        }
+    }
+}
+
+QList<AppsModel::Row> AppsModel::computeRows() const
+{
+    QList<Row> out;
     const QString def = defaultRoute();
 
     if (!m_running) {
@@ -122,7 +180,7 @@ void AppsModel::rebuild()
                 const Live l = live.value(e.id);
                 r.live = liveText(l, r.route, def);
                 r.liveVpn = l.procs && (l.vpn || (!l.direct && (r.route == u"vpn"_s)));
-                m_rows << r;
+                out << r;
             }
         }
     } else {
@@ -152,10 +210,10 @@ void AppsModel::rebuild()
             const DesktopEntry *e = m_entries && !appId.isEmpty() ? m_entries->find(appId) : nullptr;
             r.icon = e ? e->icon : (script.isEmpty() ? u"application-x-executable"_s : u"text-x-script"_s);
             r.route = Policy::routeOf(m_config, u"app"_s, value);
-            at.insert(value, m_rows.size());
-            m_rows << r;
+            at.insert(value, out.size());
+            out << r;
         }
-        for (Row &r : m_rows) {
+        for (Row &r : out) {
             const Live l = live.value(r.ruleValue);
             r.live = liveText(l, r.route, def);
             r.liveVpn = l.vpn;
@@ -163,18 +221,17 @@ void AppsModel::rebuild()
     }
 
     if (!m_search.isEmpty()) {
-        m_rows.removeIf([this](const Row &r) {
+        out.removeIf([this](const Row &r) {
             return !r.name.contains(m_search, Qt::CaseInsensitive) && !r.detail.contains(m_search, Qt::CaseInsensitive);
         });
     }
     // Apps with a rule first, then by name.
-    std::stable_sort(m_rows.begin(), m_rows.end(), [](const Row &a, const Row &b) {
+    std::stable_sort(out.begin(), out.end(), [](const Row &a, const Row &b) {
         if (a.route.isEmpty() != b.route.isEmpty())
             return !a.route.isEmpty();
         return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
     });
-    endResetModel();
-    emit rowsChanged();
+    return out;
 }
 
 int AppsModel::rowCount(const QModelIndex &parent) const
