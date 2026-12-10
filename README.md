@@ -26,18 +26,12 @@
   <a href="#building">Building</a>
 </p>
 
-<table align="center">
-  <tr>
-    <td><img src="docs/images/status-dark.png" width="420" alt="Status page, dark theme"></td>
-    <td><img src="docs/images/rules-light.png" width="420" alt="Rules page, light theme"></td>
-  </tr>
-  <tr>
-    <td><img src="docs/images/settings-light.png" width="420" alt="Settings page, light theme"></td>
-    <td><img src="docs/images/log-dark.png" width="420" alt="Log page, dark theme"></td>
-  </tr>
-</table>
-
-<p align="center"><sub>Light and dark themes follow the desktop. Every page in both themes: <a href="docs/screenshots.md">screenshots</a>.</sub></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/status-dark.png">
+    <img src="docs/images/status-light.png" width="860" alt="The VPN Protector window: status page">
+  </picture>
+</p>
 
 VPN Protector decides, in the kernel, which traffic leaves through the VPN and which goes
 directly through your physical connection. It works **alongside** native VPN clients
@@ -99,6 +93,19 @@ Problems? See [docs/troubleshooting.md](docs/troubleshooting.md) and
 - **No runtime shell-outs:** the daemon uses nftables and routing over Netlink, and
   systemd-resolved and NetworkManager over D-Bus.
 - **Encrypted upstream DNS:** DoH or DoT, with plain DNS as an option.
+
+<table align="center">
+  <tr>
+    <td align="center"><img src="docs/images/rules-light.png" width="420" alt="Rules page, light theme"><br><sub>Rules</sub></td>
+    <td align="center"><img src="docs/images/apps-dark.png" width="420" alt="Apps page, dark theme"><br><sub>Apps</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/images/settings-dark.png" width="420" alt="Settings page, dark theme"><br><sub>Settings</sub></td>
+    <td align="center"><img src="docs/images/log-light.png" width="420" alt="Log page, light theme"><br><sub>Log</sub></td>
+  </tr>
+</table>
+
+<p align="center"><sub>The window follows the desktop's light or dark theme. Every page in both themes: <a href="docs/screenshots.md">screenshots</a>.</sub></p>
 
 ## Components
 

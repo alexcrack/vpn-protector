@@ -20,6 +20,11 @@ scheme. Sample data only. Back to the [README](../README.md).
     <td><img src="images/rules-dark.png" width="400" alt="Rules page, dark theme"></td>
   </tr>
   <tr>
+    <td><b>Apps</b></td>
+    <td><img src="images/apps-light.png" width="400" alt="Apps page, light theme"></td>
+    <td><img src="images/apps-dark.png" width="400" alt="Apps page, dark theme"></td>
+  </tr>
+  <tr>
     <td><b>Settings</b></td>
     <td><img src="images/settings-light.png" width="400" alt="Settings page, light theme"></td>
     <td><img src="images/settings-dark.png" width="400" alt="Settings page, dark theme"></td>
