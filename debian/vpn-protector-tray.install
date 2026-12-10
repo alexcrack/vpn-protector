@@ -1,0 +1,4 @@
+usr/bin/vpn-protector-tray
+usr/share/applications/vpn-protector-tray.desktop
+usr/share/icons/hicolor/scalable/apps/vpn-protector.svg
+etc/xdg/autostart/vpn-protector-tray.desktop

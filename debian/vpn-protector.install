@@ -1,0 +1,4 @@
+usr/sbin/vpn-protectord
+usr/bin/vpn-protectorctl
+dist/systemd/vpn-protectord.service usr/lib/systemd/system/
+dist/dbus/org.local.VpnProtector.conf usr/share/dbus-1/system.d/

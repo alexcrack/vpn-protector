@@ -1,0 +1,2 @@
+# Members may change vpn-protector settings over D-Bus (everyone may read).
+g vpn-protector -

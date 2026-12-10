@@ -1,0 +1,36 @@
+.TH VPN-PROTECTOR-TRAY 1 "December 2026" "vpn-protector" "User Commands"
+.SH NAME
+vpn-protector-tray \- tray icon and settings window for vpn-protector
+.SH SYNOPSIS
+.B vpn-protector-tray
+.RB [ \-\-hidden ]
+.SH DESCRIPTION
+.B vpn-protector-tray
+shows the state of
+.BR vpn-protectord (8)
+in the system tray and opens a window with its status, rules, apps,
+settings and log. It notifies when the VPN goes up or down, when the daemon
+reports a problem, and when the kill switch blocks an app or a site.
+.PP
+Only one instance runs per session: starting it again shows the window of
+the running one. Closing the window keeps the tray icon; use
+.B Quit
+in the tray menu to exit.
+.PP
+Everyone can see the status; members of the
+.B vpn-protector
+group can change rules and settings.
+.SH OPTIONS
+.TP
+.B \-\-hidden
+Start in the tray without opening the window (used by the autostart entry).
+.SH FILES
+.TP
+.I ~/.config/vpn-protector/tray.conf
+Tray settings (notifications, last page).
+.TP
+.I /etc/xdg/autostart/vpn-protector-tray.desktop
+Starts the tray at login; the Settings toggle overrides it per user.
+.SH SEE ALSO
+.BR vpn-protectord (8),
+.BR vpn-protectorctl (1)

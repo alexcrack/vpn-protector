@@ -92,6 +92,7 @@ Page {
                     Info { k: "Country data"; v: "Regional Internet Registries' delegation statistics (AFRINIC, APNIC, ARIN, LACNIC, RIPE NCC)" }
                     Info { k: "Daemon"; v: "Go · nftables and routing over Netlink · NetworkManager and systemd-resolved over D-Bus" }
                     Info { k: "Tray app"; v: "Qt " + Backend.qtVersion + " · C++ and QML" }
+                    Info { k: "License"; v: "GNU General Public License, version 3 or later" }
                     Info { k: "Settings"; v: "/etc/vpn-protector/config.json (daemon) · ~/.config/vpn-protector/tray.conf (tray)" }
                 }
             }

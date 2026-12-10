@@ -1,0 +1,10 @@
+vpn-protector (0.8.0) resolute; urgency=medium
+
+  * First packaged release.
+  * Daemon: split tunnelling by domain, network, country and app; per-app
+    and per-destination kill switch; encrypted upstream DNS; D-Bus API with
+    group-based access; kill-switch block reports.
+  * vpn-protectorctl command-line client.
+  * Qt tray app: status, rules, apps, settings, log, notifications.
+
+ -- Alexey Avramchik <a13xcrack@gmail.com>  Thu, 10 Dec 2026 12:00:00 +0300

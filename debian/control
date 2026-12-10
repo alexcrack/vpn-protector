@@ -1,0 +1,78 @@
+Source: vpn-protector
+Section: net
+Priority: optional
+Maintainer: Alexey Avramchik <a13xcrack@gmail.com>
+Build-Depends: debhelper-compat (= 13),
+               dh-sequence-installsysusers,
+               golang-go (>= 2:1.26~),
+               ca-certificates,
+               git,
+               cmake (>= 3.21),
+               ninja-build,
+               qt6-base-dev (>= 6.8),
+               qt6-declarative-dev (>= 6.8),
+               qt6-svg-dev (>= 6.8),
+               qml6-module-qtquick,
+               qml6-module-qtquick-controls,
+               qml6-module-qtquick-dialogs,
+               qml6-module-qtquick-effects,
+               qml6-module-qtquick-layouts,
+               qml6-module-qtquick-shapes,
+               qml6-module-qtquick-templates,
+               qml6-module-qtquick-window,
+               qml6-module-qtqml-workerscript,
+               qml6-module-qt-labs-folderlistmodel
+Standards-Version: 4.7.2
+Homepage: https://github.com/alexcrack/vpn-protector
+Vcs-Browser: https://github.com/alexcrack/vpn-protector
+Vcs-Git: https://github.com/alexcrack/vpn-protector.git
+Rules-Requires-Root: no
+
+Package: vpn-protector
+Architecture: amd64
+Depends: ${shlibs:Depends},
+         ${misc:Depends},
+         systemd,
+         systemd-resolved,
+         dbus,
+         passwd
+Recommends: network-manager
+Suggests: vpn-protector-tray
+Description: split tunnelling and per-app kill switch for VPN users
+ vpn-protector decides, in the kernel, which traffic leaves through the VPN
+ and which goes directly through the physical uplink. It works alongside
+ the VPN client (Outline, WireGuard, NetworkManager VPNs) and never handles
+ VPN keys or configs.
+ .
+ Rules match domains (through a local encrypted-DNS proxy), IP networks,
+ countries and applications. Traffic of VPN-only apps and destinations is
+ dropped while the VPN is down.
+ .
+ This package contains the daemon (vpn-protectord), its systemd service and
+ D-Bus policy, and the command-line client vpn-protectorctl.
+
+Package: vpn-protector-tray
+Architecture: amd64
+Depends: ${shlibs:Depends},
+         ${misc:Depends},
+         vpn-protector (= ${binary:Version}),
+         qml6-module-qtquick,
+         qml6-module-qtquick-controls,
+         qml6-module-qtquick-dialogs,
+         qml6-module-qtquick-effects,
+         qml6-module-qtquick-layouts,
+         qml6-module-qtquick-shapes,
+         qml6-module-qtquick-templates,
+         qml6-module-qtquick-window,
+         qml6-module-qtqml-workerscript,
+         qml6-module-qt-labs-folderlistmodel,
+         qt6-svg-plugins
+Recommends: qt6-wayland
+Description: tray app for vpn-protector
+ A system tray icon and settings window for vpn-protector: VPN status,
+ rules by domain, network, country and app, running apps with their
+ routing, settings, the daemon's log, and notifications when the VPN goes
+ down or the kill switch blocks traffic.
+ .
+ Everyone can see the status; members of the vpn-protector group can change
+ settings.

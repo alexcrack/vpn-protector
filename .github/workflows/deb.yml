@@ -1,0 +1,57 @@
+# Builds the .debs in an Ubuntu 26.04 container, checks them with lintian,
+# test-installs them and uploads them as the "debs" artifact. Called by CI
+# (snapshot versions) and by the release workflow.
+name: Packages
+
+on:
+  workflow_call:
+    inputs:
+      snapshot:
+        description: Stamp a snapshot version (<version>~git<date>.<sha>)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build .debs
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install packaging tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git make dpkg-dev debhelper devscripts equivs lintian
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tags decide the snapshot version
+      - name: Install build dependencies
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          mk-build-deps --install --remove \
+            --tool 'apt-get -y --no-install-recommends' debian/control
+      - name: Build
+        run: make deb ${{ inputs.snapshot && 'SNAPSHOT=1' || '' }}
+      - name: Test install, remove and purge
+        run: |
+          apt-get install -y ./build/deb/vpn-protector_*.deb ./build/deb/vpn-protector-tray_*.deb
+          vpn-protectorctl version
+          vpn-protectord --version
+          getent group vpn-protector
+          apt-get remove -y vpn-protector-tray vpn-protector
+          apt-get purge -y vpn-protector
+          test ! -e /etc/vpn-protector
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debs
+          path: |
+            build/deb/*.deb
+            build/deb/*.ddeb
+            build/deb/*.buildinfo
+            build/deb/*.changes
+          if-no-files-found: error

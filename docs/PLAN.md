@@ -64,10 +64,11 @@ internal/api/                  D-Bus names, JSON types, server + Go client
 internal/eventlog/             ring buffer of events
 internal/buildinfo/            version injected at link time
 tray/                          CMake Qt6 project (C++)
-dist/                          systemd unit, D-Bus policy, autostart .desktop, default config
-debian/ or packaging/          .deb build (staged tree + dpkg-deb via Makefile)
+dist/                          systemd unit, D-Bus policy, sysusers, man pages
+debian/                        debhelper packaging: vpn-protector + vpn-protector-tray (§14)
+.github/workflows/             CI (checks, integration, tray, .debs) and tag releases (§14)
 test/integration/              root-only netns tests (build tag `integration`)
-Makefile                       build, test, test-integration (sudo), deb
+Makefile                       build, test, test-integration (sudo), tray, deb
 ```
 
 ## 4. Rule model and precedence
@@ -390,13 +391,23 @@ at most once per second each; also logged as an event (rate-limited).
 `.desktop` parsing, icon state logic, notification rate limiting; Qt Quick Test for views; Go unit + integration
 tests for policy/group checks and NFLOG attribution; live test on the desktop.
 
-## 10. systemd unit (sketch)
-`Type=dbus`, `BusName=org.local.VpnProtector`, `After=network-pre.target dbus.service`,
-`Before=network-online.target`, `Restart=always`, `RestartSec=1`.
-Capabilities: `CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE CAP_SYS_PTRACE` (rtnl/nft/SO_MARK,
-cgroup.procs + /proc/sys writes, reading other users' `/proc/PID/exe`).
-`ProtectSystem=strict`, `ReadWritePaths=/etc/vpn-protector /var/lib/vpn-protector
-/run/systemd/resolved.conf.d /sys/fs/cgroup`, `ProtectHome=yes`, `PrivateTmp=yes`.
+## 10. systemd unit (`dist/systemd/vpn-protectord.service`, M8)
+`Type=dbus`, `BusName=org.local.VpnProtector`, `After=network-pre.target dbus.service
+systemd-resolved.service`, `Wants=network-pre.target`, `Before=network-online.target`,
+`Restart=on-failure`, `RestartSec=1`, `ExecStart=/usr/sbin/vpn-protectord`; stopping it runs
+the daemon's cleanup (table, rules, routes, cgroups, DNS link removed).
+Runs as root with a bounded set: `CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_SYS_PTRACE` (rtnl/nft/NFLOG/proc connector/
+SOCK_DESTROY/SO_MARK; cgroup.procs + /proc/sys writes; open_by_handle_at for block reports;
+reading other users' `/proc/PID/exe`).
+Hardening: `ProtectSystem=strict`, `ConfigurationDirectory=vpn-protector`,
+`StateDirectory=vpn-protector`, `ReadWritePaths=/sys/fs/cgroup`, `ProtectHome=read-only`
+(script paths under /home are read), `PrivateTmp=yes`, `NoNewPrivileges=yes`,
+`RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6`, `LockPersonality=yes`,
+`MemoryDenyWriteExecute=yes`, `RestrictRealtime=yes`, `SystemCallArchitectures=native`.
+Not set (would break it): `ProtectKernelTunables` (rp_filter writes), `ProtectControlGroups`,
+`PrivateNetwork`, `ProtectProc=invisible` (needs every process). Each option is checked in
+the live test; anything that breaks a feature is dropped and noted here.
 
 ## 11. Testing
 - Unit (no root, run by Claude): config, rule matching/precedence, uplink/VPN detection from
@@ -417,7 +428,8 @@ cgroup.procs + /proc/sys writes, reading other users' `/proc/PID/exe`).
 6. ✅ **M5** GeoIP.
 7. ✅ **M6** App watcher + cgroup placement (app direct / VPN-only).
 8. ✅ **M7** Qt6 tray app (+ group-based access, kill-switch block reports).
-9. **M8** .deb packaging, docs (README, troubleshooting, browser DoH note).
+9. **M8** CI workflows, .deb packaging (§14), license, docs (README, troubleshooting,
+   browser DoH note, man pages); first release v0.8.0.
 
 ## 13. Risks / open items
 - Foreign child cgroups in systemd units: verified live in M6 (systemd 259) — units with a
@@ -427,3 +439,80 @@ cgroup.procs + /proc/sys writes, reading other users' `/proc/PID/exe`).
 - Direct-default mode marks almost all traffic: the never-touch set must cover every local
   overlay (Docker, Tailscale, libvirt); configurable extra ranges.
 - DoH in browsers bypasses domain rules (docs only, by decision).
+
+## 14. Packaging and CI (M8)
+Decisions (agreed with the user): debhelper; two binary packages; amd64 only; GitHub
+Releases only (no APT repo); GPL-3.0-or-later; maintainer Alexey Avramchik
+<a13xcrack@gmail.com>; first release v0.8.0.
+
+**Source package** `vpn-protector` (`debian/`, `debhelper-compat (= 13)`, format `3.0 (native)`):
+- Build-Depends: `golang-go (>= 2:1.26~)`, `cmake`, `ninja-build`, `qt6-base-dev`,
+  `qt6-declarative-dev`, `qt6-svg-dev`, the QML modules the tests load, `xauth`-free (tests
+  run offscreen).
+- Not archive-grade on purpose: Go modules are downloaded during the build (CI has network;
+  no vendoring). `GOTOOLCHAIN=auto` fetches the go.mod toolchain if the distro Go is older.
+- `debian/rules`: `make build` with `VERSION=<package version>` for the Go binaries; the tray
+  via dh's cmake buildsystem in `tray/` with `-DVPN_PROTECTOR_VERSION=<package version>`
+  (overrides the CMake project version shown in About); `dh_auto_test` runs `go test ./...`
+  and ctest with `QT_QPA_PLATFORM=offscreen`.
+- `debian/changelog`: one entry per release, written in the release commit; CI snapshot
+  builds rewrite it on the fly to `0.8.0~git<YYYYMMDD>.<sha>` (sorts before 0.8.0).
+
+**Binary package `vpn-protector`** (Architecture: amd64; Depends: `${shlibs:Depends}`,
+`${misc:Depends}`, `systemd`, `systemd-resolved`, `dbus`; Recommends: `network-manager`):
+- `/usr/sbin/vpn-protectord`, `/usr/bin/vpn-protectorctl`
+- `/usr/lib/systemd/system/vpn-protectord.service` (§10): enabled and started on install,
+  restarted on upgrade, stopped on remove (`dh_installsystemd`).
+- `/usr/share/dbus-1/system.d/org.local.VpnProtector.conf` (dbus-daemon reloads it itself).
+- `/usr/lib/sysusers.d/vpn-protector.conf`: system group `vpn-protector` (`dh_installsysusers`).
+- postinst (configure, first install only): adds the installing user — `$SUDO_USER`, else the
+  user of `$PKEXEC_UID` — to the group if it is a regular user (uid ≥ 1000), and prints that
+  a re-login is needed; otherwise prints `sudo adduser $USER vpn-protector`.
+- No config file is shipped: the daemon runs on its built-in defaults (VPN by default, the
+  current default rules) and writes `/etc/vpn-protector/config.json` itself on the first
+  change, so it is not a dpkg conffile (no upgrade prompts). postrm `purge` removes
+  `/etc/vpn-protector` and `/var/lib/vpn-protector`.
+- Man pages `vpn-protectord(8)`, `vpn-protectorctl(1)` (hand-written roff in `dist/man/`).
+- `/usr/share/doc/vpn-protector/`: README, troubleshooting, copyright (DEP-5).
+
+**Binary package `vpn-protector-tray`** (Depends: `${shlibs:Depends}`, `${misc:Depends}`,
+`vpn-protector (= ${binary:Version})`, the QML runtime modules it imports —
+`qml6-module-qtquick`, `-qtquick-controls`, `-qtquick-layouts`, `-qtquick-shapes`,
+`-qtquick-dialogs`, `-qtquick-effects`, `-qtqml-workerscript`, `-qtquick-templates`,
+`-qtquick-window`):
+- `/usr/bin/vpn-protector-tray`, `/usr/share/applications/vpn-protector-tray.desktop`,
+  `/usr/share/icons/hicolor/scalable/apps/vpn-protector.svg`
+- `/etc/xdg/autostart/vpn-protector-tray.desktop` (`Exec=vpn-protector-tray --hidden`;
+  the Settings toggle overrides it per user).
+
+**Local build:** `make deb` → `dpkg-buildpackage -us -uc -b` into `build/deb/` (needs the
+Build-Depends, i.e. Kubuntu 26.04 with the Qt dev packages); `lintian` is run and must be
+clean apart from documented overrides.
+
+**CI** (`.github/workflows/`; third-party actions pinned to commit SHAs; least-privilege
+`permissions:`):
+- `ci.yml` on push and pull request:
+  - `go` (ubuntu-24.04, setup-go from go.mod): gofmt check, `go vet`, `go test`, `go test -race`.
+  - `integration` (ubuntu-24.04): `make test-integration` (sudo, network namespaces). If a
+    test depends on something the hosted runner lacks, it skips with a reason instead of
+    failing; the job runs everything else.
+  - `tray` (container `ubuntu:26.04`; GitHub has no 26.04 runner, 24.04 has Qt 6.4 < 6.8):
+    configure, build, ctest offscreen.
+  - `deb` (container `ubuntu:26.04`, after the others): snapshot `.deb`s + lintian; installs
+    them in the container (`apt install ./*.deb`, maintainer scripts must succeed without a
+    running systemd) and uploads them as workflow artifacts.
+- `release.yml` on tags `v*`: checks that the tag equals the `debian/changelog` version,
+  builds the `.deb`s the same way (shared reusable workflow), creates the GitHub Release
+  with the changelog entry as notes, attaches the `.deb`s and `SHA256SUMS`.
+
+**License:** `LICENSE` = GPL-3.0 text; README and About page state GPL-3.0-or-later.
+
+**Docs:** README — install / upgrade / uninstall from the release `.deb`s, group access,
+first steps; `docs/troubleshooting.md` — no DNS, VPN not detected, app not matched, view-only
+tray, how to collect logs (`journalctl -u vpn-protectord`, Copy system info), cleanup after a
+crash; browser DoH note (Firefox/Chrome secure DNS bypasses domain rules: turn it off or use
+CIDR/country rules).
+
+**Verification:** CI green on the PR; you install the snapshot `.deb`s from the PR artifacts
+on Kubuntu 26.04 (replacing the dev daemon), check the service starts hardened, the group,
+the tray autostart, upgrade and `apt purge` cleanup; then the v0.8.0 tag produces the release.

@@ -49,7 +49,7 @@ qt_add_qml_module(vpntray
 
 target_compile_definitions(vpntray
     PRIVATE
-        VPN_PROTECTOR_TRAY_VERSION="${PROJECT_VERSION}"
+        VPN_PROTECTOR_TRAY_VERSION="${VPN_PROTECTOR_VERSION}"
 )
 
 target_include_directories(vpntray

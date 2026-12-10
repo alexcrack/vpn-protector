@@ -1,0 +1,80 @@
+.TH VPN-PROTECTORCTL 1 "December 2026" "vpn-protector" "User Commands"
+.SH NAME
+vpn-protectorctl \- control vpn-protectord
+.SH SYNOPSIS
+.B vpn-protectorctl
+.I command
+.RI [ args ]
+.SH DESCRIPTION
+.B vpn-protectorctl
+talks to
+.BR vpn-protectord (8)
+over the system D-Bus. Reading commands work for every user; changing
+commands need membership in the
+.B vpn-protector
+group (or root). Changes are saved to the daemon's configuration file and
+applied immediately.
+.SH COMMANDS
+.TP
+.BR status " [" \-\-json ]
+Daemon, VPN, uplink and DNS status.
+.TP
+.BR rules " [" \-\-json ]
+List the rules.
+.TP
+.BI add " type value action" " \fR[\fB\-\-comment\fR \fItext\fR] [\fB\-\-disabled\fR]"
+Add or update a rule.
+.I type
+is
+.BR domain ", " cidr ", " country " or " app ;
+.I action
+is
+.B direct
+(bypass the VPN) or
+.B vpn
+(only through the VPN, blocked while it is down).
+App values: a program name, an executable path,
+.BI desktop: app-id
+or
+.BI script: "name or path" .
+.TP
+.BI remove " type value"
+Remove a rule.
+.TP
+.BR mode " " vpn\-default | direct\-default
+Where traffic without a matching rule goes.
+.TP
+.BR enable " | " disable
+Turn rerouting on or off.
+.TP
+.B config
+Print the configuration (JSON).
+.TP
+.BI "config set" " file" \fR|\fB\-
+Replace the configuration (validated first).
+.TP
+.BR log " [" \-f "] [" \-n
+.IR N "] [" \fB\-\-json\fR ]
+Recent events;
+.B \-f
+follows live events.
+.TP
+.BR geoip " [" \-\-json ]
+GeoIP data: age, sources and the countries used in rules.
+.TP
+.B geoip refresh
+Download GeoIP data now and wait for the result.
+.TP
+.BR apps " [" \-\-json "] [" \fIfilter\fR ]
+Running programs, their app IDs and routing.
+.TP
+.B version
+Print the version.
+.SH EXAMPLES
+.nf
+vpn-protectorctl add domain example.ru direct
+vpn-protectorctl add app desktop:org.telegram.desktop vpn
+vpn-protectorctl log \-f
+.fi
+.SH SEE ALSO
+.BR vpn-protectord (8)

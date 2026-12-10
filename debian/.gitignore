@@ -1,0 +1,15 @@
+/.build-go/
+/.build-tray/
+/.go/
+/.debhelper/
+/debhelper-build-stamp
+/files
+/tmp/
+/vpn-protector/
+/vpn-protector-tray/
+/*.debhelper
+/*.debhelper.log
+/*.substvars
+/*.postinst.debhelper
+/*.postrm.debhelper
+/*.prerm.debhelper

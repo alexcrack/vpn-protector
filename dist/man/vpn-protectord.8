@@ -1,0 +1,77 @@
+.TH VPN-PROTECTORD 8 "December 2026" "vpn-protector" "System Administration"
+.SH NAME
+vpn-protectord \- split tunnelling and per-app kill switch daemon
+.SH SYNOPSIS
+.B vpn-protectord
+.RI [ options ]
+.SH DESCRIPTION
+.B vpn-protectord
+decides, in the kernel, which traffic leaves through a VPN and which goes
+directly through the physical uplink. It works alongside the VPN client
+(Outline, WireGuard, NetworkManager VPNs) and never handles VPN keys.
+.PP
+Rules match domains (through the daemon's DNS proxy), IP networks,
+countries (from Regional Internet Registry statistics) and applications.
+Traffic of VPN-only apps and destinations is dropped while the VPN is down.
+.PP
+The daemon is normally started by systemd
+.RB ( vpn-protectord.service )
+and controlled over the system D-Bus as
+.B org.local.VpnProtector
+by
+.BR vpn-protectorctl (1)
+and the tray app. Everyone may read its state; members of the
+.B vpn-protector
+group and root may change it. Stopping the daemon removes everything it
+installed (nftables table, policy rules, routes, cgroups, DNS link).
+.SH OPTIONS
+.TP
+.BI \-config " path"
+Configuration file (default
+.IR /etc/vpn-protector/config.json ).
+A missing file means the built-in defaults; the daemon writes the file
+when settings change.
+.TP
+.BI \-state\-dir " dir"
+Directory for caches such as GeoIP data (default
+.IR /var/lib/vpn-protector ).
+.TP
+.BI \-log\-level " level"
+.BR debug ", " info " (default), " warn " or " error .
+.TP
+.B \-check\-config
+Validate the configuration file and exit.
+.TP
+.B \-print\-default\-config
+Print the default configuration and exit.
+.TP
+.B \-dry\-run
+Detect and print the network status without changing anything; needs no
+root. With
+.B \-json
+it prints JSON,
+with
+.B \-ruleset
+the nftables ruleset that would be installed,
+with
+.B \-watch
+it keeps running and prints the status on every change, and with
+.B \-dump\-snapshot
+it prints the raw links, routes and NetworkManager state for bug reports.
+.TP
+.B \-no\-dbus
+Do not serve the D-Bus API (development only).
+.TP
+.B \-version
+Print the version and exit.
+.SH FILES
+.TP
+.I /etc/vpn-protector/config.json
+Configuration (rules, mode, DNS upstreams, GeoIP refresh).
+.TP
+.I /var/lib/vpn-protector/
+GeoIP cache.
+.SH SEE ALSO
+.BR vpn-protectorctl (1),
+.BR systemctl (1),
+.BR journalctl (1)

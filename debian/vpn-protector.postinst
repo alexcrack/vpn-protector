@@ -1,0 +1,30 @@
+#!/bin/sh
+set -e
+
+#DEBHELPER#
+
+# First install: let the user who ran the install change settings.
+if [ "$1" = configure ] && [ -z "$2" ]; then
+    user=""
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+        user="$SUDO_USER"
+    elif [ -n "${PKEXEC_UID:-}" ]; then
+        user="$(getent passwd "$PKEXEC_UID" | cut -d: -f1)"
+    fi
+    uid=""
+    if [ -n "$user" ]; then
+        uid="$(id -u "$user" 2>/dev/null || true)"
+    fi
+    if [ -n "$uid" ] && [ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ]; then
+        if ! id -nG "$user" | tr ' ' '\n' | grep -qx vpn-protector; then
+            usermod -a -G vpn-protector "$user"
+            echo "vpn-protector: added $user to the vpn-protector group;" \
+                 "log out and back in to change settings."
+        fi
+    else
+        echo "vpn-protector: to change settings, join the vpn-protector group:" \
+             "sudo usermod -a -G vpn-protector \$USER (then log in again)."
+    fi
+fi
+
+exit 0

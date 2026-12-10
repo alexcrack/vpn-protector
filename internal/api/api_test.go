@@ -377,7 +377,13 @@ func TestGroupMember(t *testing.T) {
 	}
 	me, _ := user.Current()
 	uid, _ := strconv.ParseUint(me.Uid, 10, 32)
-	if GroupMember("no-such-group-vpnprot")(uint32(uid)) {
+	// Package builds run the tests as root, who is always allowed: check
+	// the denial with an unprivileged uid.
+	other := uint32(uid)
+	if other == 0 {
+		other = 65534 // nobody
+	}
+	if GroupMember("no-such-group-vpnprot")(other) {
 		t.Error("missing group allows nobody but root")
 	}
 	g, err := user.LookupGroupId(me.Gid)
