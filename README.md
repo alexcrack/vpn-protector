@@ -1,16 +1,49 @@
-# vpn-protector
+<p align="center">
+  <img src="tray/icons/vpn-protector.svg" width="112" height="112" alt="VPN Protector logo">
+</p>
 
-Split tunneling and per-app kill switch for Linux desktops, designed to work
-**alongside** native VPN clients (Outline, WireGuard, OpenVPN / NetworkManager VPNs,
-Tailscale exit nodes). It never handles VPN keys or configs. It only decides, in the
-kernel, which traffic leaves through the VPN and which leaves through the physical
-gateway.
+<h1 align="center">VPN Protector</h1>
 
-> **Status: pre-alpha (0.8).** The daemon detects VPN and uplink state, runs the DNS
-> proxy, enforces domain, CIDR, country and app rules and modes in the kernel (nftables
-> + policy routing + cgroups), reports kill-switch blocks, and is controlled over D-Bus
-> by `vpn-protectorctl` and the tray app. Packaged for Ubuntu / Kubuntu 26.04 (amd64).
-> See [docs/PLAN.md](docs/PLAN.md).
+<p align="center">
+  <b>Split tunnelling and a per-app kill switch for Linux desktops,<br>
+  working alongside the VPN client you already use.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/alexcrack/vpn-protector/actions/workflows/ci.yml"><img src="https://github.com/alexcrack/vpn-protector/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
+  <a href="https://github.com/alexcrack/vpn-protector/releases"><img src="https://img.shields.io/github/v/release/alexcrack/vpn-protector?include_prereleases&sort=semver&label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
+  <img src="https://img.shields.io/badge/Ubuntu%20%2F%20Kubuntu-26.04-E95420?logo=ubuntu&logoColor=white" alt="Ubuntu / Kubuntu 26.04">
+  <img src="https://img.shields.io/github/go-mod/go-version/alexcrack/vpn-protector?logo=go&logoColor=white" alt="Go version">
+  <img src="https://img.shields.io/badge/Qt-6-41CD52?logo=qt&logoColor=white" alt="Qt 6">
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#features">Features</a> ·
+  <a href="docs/troubleshooting.md">Troubleshooting</a> ·
+  <a href="#building">Building</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/status-dark.png">
+    <img src="docs/images/status-light.png" width="760" alt="The VPN Protector window: status page">
+  </picture>
+</p>
+
+VPN Protector decides, in the kernel, which traffic leaves through the VPN and which goes
+directly through your physical connection. It works **alongside** native VPN clients
+(Outline, WireGuard, OpenVPN / NetworkManager VPNs, Tailscale exit nodes) and never
+touches VPN keys or configs.
+
+> [!NOTE]
+> **Pre-alpha (0.8).** The daemon detects VPN and uplink state, runs the DNS proxy,
+> enforces domain, CIDR, country and app rules and modes in the kernel (nftables, policy
+> routing, cgroups), reports kill-switch blocks, and is controlled over D-Bus by
+> `vpn-protectorctl` and the tray app. Packaged for Ubuntu / Kubuntu 26.04 (amd64).
+> Design: [docs/PLAN.md](docs/PLAN.md).
 
 ## Install
 
@@ -41,6 +74,38 @@ the GeoIP cache.
 Problems? See [docs/troubleshooting.md](docs/troubleshooting.md) and
 `man vpn-protectord`, `man vpn-protectorctl`.
 
+## Screenshots
+
+<table>
+  <tr>
+    <th></th>
+    <th>Light</th>
+    <th>Dark</th>
+  </tr>
+  <tr>
+    <td><b>Status</b></td>
+    <td><img src="docs/images/status-light.png" width="400" alt="Status page, light theme"></td>
+    <td><img src="docs/images/status-dark.png" width="400" alt="Status page, dark theme"></td>
+  </tr>
+  <tr>
+    <td><b>Rules</b></td>
+    <td><img src="docs/images/rules-light.png" width="400" alt="Rules page, light theme"></td>
+    <td><img src="docs/images/rules-dark.png" width="400" alt="Rules page, dark theme"></td>
+  </tr>
+  <tr>
+    <td><b>Settings</b></td>
+    <td><img src="docs/images/settings-light.png" width="400" alt="Settings page, light theme"></td>
+    <td><img src="docs/images/settings-dark.png" width="400" alt="Settings page, dark theme"></td>
+  </tr>
+  <tr>
+    <td><b>Log</b></td>
+    <td><img src="docs/images/log-light.png" width="400" alt="Log page, light theme"></td>
+    <td><img src="docs/images/log-dark.png" width="400" alt="Log page, dark theme"></td>
+  </tr>
+</table>
+
+The window follows the desktop's colour scheme.
+
 ## Features
 
 - **Two modes:**
@@ -67,8 +132,7 @@ Problems? See [docs/troubleshooting.md](docs/troubleshooting.md) and
 |---|---|---|
 | `vpn-protectord` | Go | root with limited capabilities (systemd service) |
 | `vpn-protectorctl` | Go | user |
-| `vpn-protector-tray` | C++ / QML (Qt 6) | user (desktop session) |
-| `vpn-protector-tray` | C++ / Qt6 | user (KDE autostart) |
+| `vpn-protector-tray` | C++ / QML (Qt 6) | user (desktop session, autostart) |
 
 They talk over the system D-Bus as `org.local.VpnProtector`.
 
@@ -281,6 +345,7 @@ tray/tests             Qt Test: policy, models, QML load
 test/integration       root-only tests in network namespaces
 internal/buildinfo     version stamping
 docs/PLAN.md           design and milestones
+docs/images            screenshots
 ```
 
 ## License
