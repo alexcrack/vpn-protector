@@ -43,6 +43,7 @@ public:
     struct Row {
         QString name, detail, icon, ruleValue, route, live;
         bool liveVpn = false;
+        bool operator==(const Row &) const = default;
     };
     // Exposed for tests.
     static QString ruleValueForProcess(const QVariantMap &p);
@@ -54,7 +55,12 @@ signals:
     void rowsChanged();
 
 private:
-    void rebuild();
+    // reset: the user changed the view (mode, search): start from the top.
+    // Otherwise rows are updated in place so the list keeps its scroll
+    // position across process refreshes.
+    void rebuild(bool reset = false);
+    QList<Row> computeRows() const;
+    void applyRows(const QList<Row> &rows);
     QString defaultRoute() const;
 
     const DesktopEntries *m_entries = nullptr;

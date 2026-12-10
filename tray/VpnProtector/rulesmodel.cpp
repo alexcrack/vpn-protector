@@ -11,6 +11,13 @@ RulesModel::RulesModel(QObject *parent) : QAbstractListModel(parent) {}
 
 void RulesModel::reset(const QVariantMap &config, const QVariantMap &status)
 {
+    const QVariantList rules = config.value(u"rules"_s).toList();
+    if (rules == m_rules) { // only the status changed: refresh notes, keep the scroll position
+        m_status = status;
+        if (!m_rows.isEmpty())
+            emit dataChanged(index(0), index(m_rows.size() - 1), {NoteRole, WarnRole});
+        return;
+    }
     beginResetModel();
     m_rules = config.value(u"rules"_s).toList();
     m_status = status;

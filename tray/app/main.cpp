@@ -4,6 +4,7 @@
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusMessage>
+#include <QLoggingCategory>
 #include <QQmlApplicationEngine>
 #include <QQmlExtensionPlugin>
 #include <QQuickStyle>
@@ -34,6 +35,9 @@ signals:
 
 int main(int argc, char *argv[])
 {
+    // App icons come from other packages' SVGs; Qt SVG warns about some of
+    // them (e.g. nested masks over its buffer limit) and still draws them.
+    QLoggingCategory::setFilterRules(u"qt.svg.draw.warning=false"_s);
     QApplication app(argc, argv);
     app.setApplicationName(u"vpn-protector-tray"_s);
     app.setApplicationDisplayName(u"VPN Protector"_s);

@@ -1,3 +1,4 @@
+#include <QAbstractItemModelTester>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -163,6 +164,59 @@ private slots:
         QCOMPARE(m.displayName(u"desktop:org.telegram.desktop"_s), u"Telegram"_s);
         QCOMPARE(m.displayName(u"/usr/bin/curl"_s), u"curl"_s);
         QCOMPARE(m.displayName(u"script:bot.py"_s), u"bot.py"_s);
+    }
+
+    // A process refresh updates rows in place (no reset: the list keeps its
+    // scroll position); a search or mode change resets.
+    void appsRefreshKeepsRows()
+    {
+        QTemporaryDir sys;
+        for (const char *n : {"a", "b", "c", "d"})
+            write(sys.filePath(u"applications/%1.desktop"_s.arg(QLatin1StringView(n))),
+                  "[Desktop Entry]\nType=Application\nName=" + QByteArray(n).toUpper() + "\n");
+        DesktopEntries e;
+        e.load({sys.path()});
+        AppsModel m;
+        QAbstractItemModelTester tester(&m, QAbstractItemModelTester::FailureReportingMode::QtTest);
+        m.setEntries(&e);
+        m.setShowRunning(true);
+        QSignalSpy resets(&m, &QAbstractItemModel::modelAboutToBeReset);
+        QSignalSpy changed(&m, &QAbstractItemModel::dataChanged);
+
+        const auto proc = [](const QString &comm, int pids) {
+            QVariantList p;
+            for (int i = 0; i < pids; ++i)
+                p << i + 1;
+            return QVariant(QVariantMap{{u"comm"_s, comm}, {u"user"_s, u"me"_s}, {u"pids"_s, p}});
+        };
+        m.setProcesses({proc(u"zsh"_s, 1), proc(u"curl"_s, 1), proc(u"mpv"_s, 1)});
+        m.setProcesses({proc(u"zsh"_s, 1), proc(u"curl"_s, 1), proc(u"mpv"_s, 1)}); // same: no signals
+        const int changes = changed.count();
+        m.setProcesses({proc(u"zsh"_s, 2), proc(u"curl"_s, 1), proc(u"mpv"_s, 1)});  // one row's text
+        QCOMPARE(changed.count(), changes + 1);
+        m.setProcesses({proc(u"zsh"_s, 2), proc(u"aria2c"_s, 1), proc(u"mpv"_s, 1)}); // replace one
+        m.setConfig({{u"rules"_s, QVariantList{rule(u"app"_s, u"mpv"_s, u"vpn"_s)}}}); // mpv moves to the top
+        QCOMPARE(resets.count(), 0);
+        QStringList order;
+        for (const auto &r : m.rows())
+            order << r.ruleValue;
+        QCOMPARE(order, (QStringList{u"mpv"_s, u"aria2c"_s, u"zsh"_s}));
+
+        m.setSearch(u"zsh"_s);
+        QCOMPARE(resets.count(), 1);
+        QCOMPARE(m.rowCount(), 1);
+    }
+
+    void rulesStatusKeepsRows()
+    {
+        RulesModel m;
+        const QVariantMap cfg{{u"rules"_s, QVariantList{rule(u"country"_s, u"DE"_s, u"direct"_s)}}};
+        m.reset(cfg, {});
+        QSignalSpy resets(&m, &QAbstractItemModel::modelAboutToBeReset);
+        m.reset(cfg, {{u"geoip"_s, QVariantMap{{u"countries"_s, QVariantList{QVariantMap{
+                           {u"code"_s, u"DE"_s}, {u"missing"_s, true}}}}}}});
+        QCOMPARE(resets.count(), 0);
+        QVERIFY(m.data(m.index(0), RulesModel::WarnRole).toBool());
     }
 
     void settings()
