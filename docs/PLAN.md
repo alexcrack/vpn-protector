@@ -498,7 +498,8 @@ clean apart from documented overrides.
     failing; the job runs everything else.
   - `tray` (container `ubuntu:26.04`; GitHub has no 26.04 runner, 24.04 has Qt 6.4 < 6.8):
     configure, build, ctest offscreen.
-  - `deb` (container `ubuntu:26.04`, after the others): snapshot `.deb`s + lintian; installs
+  - `deb` (container `ubuntu:26.04`, after the others; pushes to master only, not PRs):
+    snapshot `.deb`s + lintian; installs
     them in the container (`apt install ./*.deb`, maintainer scripts must succeed without a
     running systemd) and uploads them as workflow artifacts.
 - `release.yml` on tags `v*`: checks that the tag equals the `debian/changelog` version,

@@ -65,8 +65,10 @@ jobs:
       - name: Tests
         run: ctest --test-dir tray/build --output-on-failure
 
+  # Snapshot .debs only for what lands on master, not for every PR.
   deb:
     name: Snapshot packages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     needs: [go, integration, tray]
     uses: ./.github/workflows/deb.yml
     with:

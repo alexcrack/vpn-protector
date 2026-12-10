@@ -82,8 +82,9 @@ make deb              # .debs into build/deb, checked with lintian if installed
 make deb SNAPSHOT=1   # same, versioned 0.8.0~git<date>.<sha>
 ```
 
-CI builds snapshot `.deb`s for every push and pull request (workflow artifacts), and a
-`vX.Y.Z` tag that matches `debian/changelog` publishes a GitHub Release.
+CI checks every push and pull request; pushes to master also build snapshot `.deb`s
+(workflow artifacts), and a `vX.Y.Z` tag that matches `debian/changelog` publishes a
+GitHub Release.
 
 ### Development
 
