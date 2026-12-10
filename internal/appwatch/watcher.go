@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"vpn-protector/internal/config"
 	"vpn-protector/internal/rules"
 )
 
@@ -54,6 +55,10 @@ type label struct {
 	id      uint64
 	verdict rules.Verdict
 	unit    bool // a desktop-rule unit, not one of our children
+	// name and rules describe the app for block reports: the desktop app
+	// ID or the first placed process's name, and the rules that matched.
+	name  string
+	rules []string
 }
 
 // Watcher places processes according to app rules.
@@ -334,13 +339,68 @@ func (w *Watcher) placeLocked(p Proc, v rules.Verdict) error {
 		if err := w.sink.AddCgroups(v, []uint64{id}); err != nil {
 			return err
 		}
-		w.labels[target] = label{id: id, verdict: v}
+		w.labels[target] = label{id: id, verdict: v, name: appName(p)}
 	}
+	l := w.labels[target]
+	for _, r := range w.m.RulesFor(p, v) {
+		if !slices.Contains(l.rules, r) {
+			l.rules = append(l.rules, r)
+		}
+	}
+	w.labels[target] = l
 	if err := w.cg.Move(p.PID, target); err != nil {
 		return err
 	}
 	w.o.Log.Debug("placed process", "pid", p.PID, "comm", p.Comm, "verdict", v, "cgroup", target)
 	return nil
+}
+
+// appName names a placed process by its script or program name (not its
+// unit: a program started from a terminal would be named after the
+// terminal).
+func appName(p Proc) string {
+	if looksLikeInterpreter(p.Exe) {
+		if s := ScriptArg(p.Args); s != "" {
+			return path.Base(s)
+		}
+	}
+	return p.Comm
+}
+
+// AppRef names the app behind a labeled cgroup.
+type AppRef struct {
+	Name    string        // desktop app ID or program name
+	AppID   string        // desktop app ID, for desktop: rules
+	Verdict rules.Verdict // the label's verdict
+	Rules   []string      // app rule values that caused it (config form)
+}
+
+// Describe finds the app label that applies to a socket created in
+// cgroup (the cgroup itself or its nearest labeled ancestor, as the
+// firewall's level matches do). ok is false when no app rule applies.
+func (w *Watcher) Describe(cgroup string) (AppRef, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for c := path.Clean("/" + cgroup); c != "/" && c != "."; c = path.Dir(c) {
+		l, ok := w.labels[c]
+		if !ok {
+			continue
+		}
+		ref := AppRef{Name: l.name, Verdict: l.verdict}
+		if l.unit {
+			ref.AppID = l.name
+		}
+		if ref.Name == "" { // adopted from a previous run
+			ref.Name = path.Base(home(c))
+		}
+		for _, r := range l.rules {
+			if w.m.Has(r, l.verdict) {
+				ref.Rules = append(ref.Rules, r)
+			}
+		}
+		return ref, true
+	}
+	return AppRef{}, false
 }
 
 // labelUnitLocked adds or updates the label of a desktop-rule unit.
@@ -365,7 +425,8 @@ func (w *Watcher) labelUnitLocked(u Unit) {
 		w.noteErrLocked("labeling "+u.AppID, err)
 		return
 	}
-	w.labels[u.Dir] = label{id: id, verdict: v, unit: true}
+	w.labels[u.Dir] = label{id: id, verdict: v, unit: true, name: u.AppID,
+		rules: []string{config.AppDesktopPrefix + u.AppID}}
 	w.o.Log.Info("app rule applies to desktop app", "app", u.AppID, "verdict", v)
 }
 

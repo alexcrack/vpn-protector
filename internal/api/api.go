@@ -13,6 +13,7 @@ import (
 	"github.com/godbus/dbus/v5"
 
 	"vpn-protector/internal/appwatch"
+	"vpn-protector/internal/blocked"
 	"vpn-protector/internal/geoip"
 	"vpn-protector/internal/vpnstate"
 )
@@ -25,10 +26,15 @@ const (
 	SignalStatusChanged = Interface + ".StatusChanged"
 	SignalEvent         = Interface + ".Event"
 	SignalConfigChanged = Interface + ".ConfigChanged"
+	SignalBlocked       = Interface + ".Blocked"
 
 	ErrNameInvalid        = Interface + ".Error.InvalidArgument"
 	ErrNameFailed         = Interface + ".Error.Failed"
 	ErrNameNotImplemented = Interface + ".Error.NotImplemented"
+	ErrNameAccessDenied   = Interface + ".Error.AccessDenied"
+
+	// Group: members (and root) may change settings; everyone may read.
+	Group = "vpn-protector"
 )
 
 // Backend errors wrapping ErrInvalid are reported as InvalidArgument (the
@@ -36,7 +42,12 @@ const (
 var (
 	ErrInvalid        = errors.New("invalid argument")
 	ErrNotImplemented = errors.New("not implemented in this version")
+	// ErrAccessDenied: the caller may read but not change settings.
+	ErrAccessDenied = errors.New("not allowed to change settings: join the " + Group + " group (sudo adduser $USER " + Group + ", then log in again)")
 )
+
+// Blocked is the Blocked signal payload (see internal/blocked).
+type Blocked = blocked.Report
 
 // Status is the GetStatus / StatusChanged payload.
 type Status struct {

@@ -172,3 +172,19 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestNameFor(t *testing.T) {
+	l := New(newSink(), time.Minute, slog.New(slog.DiscardHandler))
+	must(t, l.Learn("www.chatgpt.com", rules.VPN, addrs("1.2.3.4"), 0))
+	must(t, l.Learn("chatgpt.com", rules.VPN, addrs("1.2.3.4"), 0))
+	must(t, l.Learn("cdn.example", rules.Direct, addrs("1.2.3.4"), 0))
+	if got := l.NameFor(netip.MustParseAddr("1.2.3.4"), rules.VPN); got != "chatgpt.com" {
+		t.Errorf("NameFor = %q", got)
+	}
+	if got := l.NameFor(netip.MustParseAddr("::ffff:1.2.3.4"), rules.VPN); got != "chatgpt.com" {
+		t.Errorf("mapped NameFor = %q", got)
+	}
+	if got := l.NameFor(netip.MustParseAddr("5.6.7.8"), rules.VPN); got != "" {
+		t.Errorf("unknown NameFor = %q", got)
+	}
+}

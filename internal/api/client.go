@@ -57,6 +57,8 @@ func clientError(err error) error {
 		return fmt.Errorf("%s", msg)
 	case ErrNameFailed:
 		return errors.New(msg)
+	case ErrNameAccessDenied, "org.freedesktop.DBus.Error.AccessDenied":
+		return ErrAccessDenied
 	}
 	return err
 }
@@ -136,6 +138,16 @@ func (c *Client) Processes(ctx context.Context) ([]appwatch.ProcInfo, error) {
 	return out, nil
 }
 
+// CanModify reports whether this user may change settings.
+func (c *Client) CanModify(ctx context.Context) (bool, error) {
+	call := c.obj.CallWithContext(ctx, Interface+".CanModify", 0)
+	if call.Err != nil {
+		return false, clientError(call.Err)
+	}
+	var ok bool
+	return ok, call.Store(&ok)
+}
+
 func (c *Client) RefreshGeoIP(ctx context.Context) error {
 	return c.call(ctx, "RefreshGeoIP", nil)
 }
@@ -151,6 +163,7 @@ type Notification struct {
 	Status        *Status
 	Event         *events.Event
 	ConfigChanged bool
+	Blocked       *Blocked
 	// OwnerChanged: the daemon started (Running) or stopped.
 	OwnerChanged bool
 	Running      bool
@@ -226,6 +239,12 @@ func decodeSignal(s *dbus.Signal) (Notification, bool) {
 		n.Event = &e
 	case SignalConfigChanged:
 		n.ConfigChanged = true
+	case SignalBlocked:
+		var b Blocked
+		if json.Unmarshal([]byte(str()), &b) != nil {
+			return n, false
+		}
+		n.Blocked = &b
 	case "org.freedesktop.DBus.NameOwnerChanged":
 		if len(s.Body) != 3 {
 			return n, false

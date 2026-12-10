@@ -12,12 +12,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"vpn-protector/internal/appwatch"
+	"vpn-protector/internal/blocked"
 	"vpn-protector/internal/firewall"
 	"vpn-protector/internal/rules"
 )
@@ -187,6 +189,7 @@ func TestAppWatcher(t *testing.T) {
 		t.Logf("kept socket after the rule: %s", r.Err)
 	}
 	l.expectResult("VPN-only app, VPN down", a.probe(tUnmatched.v4), "blocked")
+	checkBlockReport(t, l, w, a, exe)
 	l.vpnUp()
 	s.sync()
 	l.expectResult("VPN-only app to direct destination", a.probe(tDNSDirect.v4), "vpn")
@@ -244,4 +247,56 @@ func TestAppWatcher(t *testing.T) {
 	if got := cgroupOf(t, a.cmd.Process.Pid); got != unit {
 		t.Errorf("after Close: %s", got)
 	}
+}
+
+// checkBlockReport: a packet the kill switch drops is copied to the NFLOG
+// group and attributed to the app (and its rule) through its socket's
+// cgroup, as the daemon does for the Blocked signal.
+func checkBlockReport(t *testing.T, l *lab, w *appwatch.Watcher, a *app, exe string) {
+	t.Helper()
+	var nf *blocked.NFLog
+	var err error
+	inNS(t, l.host, func() { nf, err = blocked.ListenNFLog(firewall.NFLogGroup) })
+	must(t, err)
+	pkts := make(chan []byte, 64)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = nf.Run(ctx, func(p []byte) {
+			select {
+			case pkts <- slices.Clone(p):
+			default:
+			}
+		}, nil)
+	}()
+	defer func() { cancel(); <-done; nf.Close() }()
+
+	// A kept socket, so it still exists when we look it up.
+	if got := a.do("open " + netip.AddrPortFrom(tUnmatched.v4, 7).String()); got != "opened" {
+		t.Fatal(got)
+	}
+	if r := parseResult(a.do("send")); !r.Blocked {
+		t.Fatalf("VPN-only send with the VPN down: %s", r)
+	}
+	var pkt []byte
+	select {
+	case pkt = <-pkts:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no NFLOG copy of the dropped packet")
+	}
+	f, ok := blocked.ParseFlow(pkt)
+	if !ok || f.Dst != tUnmatched.v4 || f.DPort != 7 {
+		t.Fatalf("flow %v %v", f, ok)
+	}
+	var cg uint64
+	inNS(t, l.host, func() { cg, _, err = blocked.SocketCgroup(f) }) // sock_diag is per namespace
+	must(t, err)
+	p, err := (&blocked.CgroupPaths{Root: "/sys/fs/cgroup"}).Path(cg)
+	must(t, err)
+	ref, ok := w.Describe(p)
+	if !ok || ref.Verdict != rules.VPN || ref.Name != exe[:min(len(exe), 15)] || !slices.Equal(ref.Rules, []string{exe}) {
+		t.Errorf("block attributed to %+v (%v), cgroup %s", ref, ok, p)
+	}
+	t.Logf("block report: %s → %s, rules %v", f, ref.Name, ref.Rules)
 }

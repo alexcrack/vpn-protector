@@ -217,6 +217,24 @@ func (l *Learner) Counts() (direct, vpn int) {
 	return
 }
 
+// NameFor returns a name that resolved to a with verdict v (the shortest,
+// then alphabetically first), or "" if none is known.
+func (l *Learner) NameFor(a netip.Addr, v rules.Verdict) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.entries[a.Unmap()]
+	if e == nil {
+		return ""
+	}
+	best := ""
+	for n, nv := range e.names {
+		if nv == v && (best == "" || len(n) < len(best) || (len(n) == len(best) && n < best)) {
+			best = n
+		}
+	}
+	return best
+}
+
 // Run expires addresses periodically until ctx is done.
 func (l *Learner) Run(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)

@@ -174,7 +174,8 @@ func (in *interp) eval(r ruleDef, p *pkt) (bool, *expr.Verdict) {
 			}
 		case *expr.Immediate:
 			reg = x.Data
-		case *expr.Counter:
+		case *expr.Counter, *expr.Limit, *expr.Log:
+			// no effect on the verdict (the interpreter never hits the limit)
 		case *expr.Masq:
 			in.masq = true
 		case *expr.Verdict:

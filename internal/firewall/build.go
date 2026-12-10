@@ -13,6 +13,14 @@ import (
 	"vpn-protector/internal/config"
 )
 
+// NFLogGroup receives the headers of packets the kill switch drops;
+// NFLogSnapLen bytes of each are copied (IPv6 with extension headers plus
+// the ports).
+const (
+	NFLogGroup   = 7801
+	NFLogSnapLen = 128
+)
+
 // Set names.
 const (
 	SetLAN4       = "lan4"
@@ -172,6 +180,11 @@ func build(spec Spec) *ruleset {
 	for _, p := range spec.VPNIfaces {
 		gp.add(fmt.Sprintf("oifname %q return", p), oifname(p), ret())
 	}
+	// Copy the headers of dropped packets to the daemon (internal/blocked),
+	// rate-limited; packets over the limit are dropped without a copy.
+	gp.add(fmt.Sprintf("limit rate 10/second burst 20 packets log group %d snaplen %d", NFLogGroup, NFLogSnapLen),
+		&expr.Limit{Type: expr.LimitTypePkts, Rate: 10, Unit: expr.LimitTimeSecond, Burst: 20},
+		&expr.Log{Key: 1<<unix.NFTA_LOG_GROUP | 1<<unix.NFTA_LOG_SNAPLEN, Group: NFLogGroup, Snaplen: NFLogSnapLen})
 	gp.add("counter drop  # VPN-only traffic without VPN", &expr.Counter{}, &expr.Verdict{Kind: expr.VerdictDrop})
 
 	// nat_post: direct packets got their source address from the VPN route

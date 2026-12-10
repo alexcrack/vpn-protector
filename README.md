@@ -6,10 +6,10 @@ Tailscale exit nodes). It never handles VPN keys or configs. It only decides, in
 kernel, which traffic leaves through the VPN and which leaves through the physical
 gateway.
 
-> **Status: pre-alpha (milestone M6).** The daemon detects VPN and uplink state, runs
+> **Status: pre-alpha (milestone M7).** The daemon detects VPN and uplink state, runs
 > the DNS proxy, enforces domain, CIDR, country and app rules and modes in the kernel
-> (nftables + policy routing + cgroups), and is controlled with `vpn-protectorctl` over
-> D-Bus. The tray app arrives in M7.
+> (nftables + policy routing + cgroups), reports kill-switch blocks, and is controlled
+> over D-Bus by `vpn-protectorctl` and the tray app. Packaging arrives in M8.
 > See [docs/PLAN.md](docs/PLAN.md).
 
 ## Features (planned)
@@ -38,17 +38,22 @@ gateway.
 |---|---|---|
 | `vpn-protectord` | Go | root with limited capabilities (systemd service) |
 | `vpn-protectorctl` | Go | user |
+| `vpn-protector-tray` | C++ / QML (Qt 6) | user (desktop session) |
 | `vpn-protector-tray` | C++ / Qt6 | user (KDE autostart) |
 
 They talk over the system D-Bus as `org.local.VpnProtector`.
 
 ## Building
 
-Requirements: Go ≥ 1.26 (the tray app will also need Qt6 and CMake).
+Requirements: Go ≥ 1.26; for the tray app Qt ≥ 6.8 (Base, DBus, Svg, Declarative,
+Quick Controls 2, Shapes), CMake ≥ 3.21 and Ninja
+(`sudo apt install qt6-base-dev qt6-declarative-dev qt6-svg-dev qml6-module-qtquick-shapes
+qml6-module-qtquick-dialogs cmake ninja-build`).
 
 ```sh
 make            # gofmt check, go vet, unit tests, build into ./bin
 make test-race  # unit tests with the race detector
+make tray-test  # build the tray app into tray/build and run its tests
 ```
 
 Useful daemon flags available now (none of them need root or change anything):
@@ -75,6 +80,17 @@ server. Your own network is not touched:
 make test-integration                # builds as you, runs the test binary with sudo
 make test-integration RUN=TestAppRules
 ```
+
+### Running the tray app
+
+```sh
+sudo adduser $USER vpn-protector   # once (log out and in again): allows changing settings
+make tray && tray/build/app/vpn-protector-tray
+```
+
+Everyone can see the status; members of the `vpn-protector` group (and root) can change
+rules and settings. Left click on the tray icon opens the window; a second start raises
+the running instance. `--hidden` starts in the tray only (autostart uses it).
 
 ### Running the daemon (manual test)
 
@@ -210,7 +226,11 @@ internal/resolved      systemd-resolved: proxy link (vpnprot0), "~." guard
 internal/events        event history (GetEvents, live log)
 internal/api           D-Bus API: names, payloads, server, client
 internal/daemon        wiring: apply, watch, reload, D-Bus backend, cleanup
+internal/blocked       kill-switch block reports: NFLOG, sock_diag, cgroup paths
 dist/dbus              system bus policy
+tray/VpnProtector      tray app: C++ models + QML views (QML module VpnProtector)
+tray/app               tray app executable (single instance, tray icon)
+tray/tests             Qt Test: policy, models, QML load
 test/integration       root-only tests in network namespaces
 internal/buildinfo     version stamping
 docs/PLAN.md           design and milestones
